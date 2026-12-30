@@ -24,7 +24,11 @@
 | Exp 04 — 20y Walk-Forward (`1d`/`5d`/`20d`), Discovery (DSR+BY-FDR), & Phase E Collective Intelligence | Complete & Executed | Job `2532324537471598592` (`JOB_STATE_SUCCEEDED`), `reports/gold_self_evolving_market_research.md` |
 | Feature Store `v2` (ALFRED `output_type=4` + stationary MTF + cross-asset spreads) | Complete & Verified | `datasets/feature_store/v2/` (`214` cols, `SHA-256: c000ef33...e4afe`) |
 | Exp 05 — 12-Year (`2015–2026`) Smarter Models, 4 Window Policies, Ensembles & Charts | Complete & Executed | Job `1927294075032043520` (`JOB_STATE_SUCCEEDED`), `9/36` `1d` models **`PASS`** (`p=0.0047`), `reports/gold_exp05_smarter_models_report.md` |
-| Exp 06 — `HAR-RV`, `CQR`, Huber Return Shrinkage, `CatBoost`, `PatchTST`, `Soft MoE`, Official FOMC | Ready to Launch | Pre-audited (`15/15` bugs fixed) & lint-clean; `notebooks/colab/exp06_har_cqr_run.ipynb` |
+| Exp 06 — `HAR-RV`, `CQR`, Huber Return Shrinkage, `CatBoost`, `PatchTST`, `Soft MoE`, Official FOMC | **Complete & Executed** | Job `6985258669034176512` (`JOB_STATE_SUCCEEDED`, `32m55s`), `1d` **`+1,794.37 XP`** (`p=0.0007`), **`5d` `+295.44 XP` FIRST `PASS` (`p=0.0247`)**, `reports/gold_exp06_har_cqr_report.md` |
+| GDELT 2.0 Events BigQuery (`2015–2026`, `$0` free tier) | Complete & Verified | Job `8136140854449405952` (`us-west1`, `1m26s`), `4,333` rows (`24.16 GB` billed, `SHA-256: 8ad52c49...c29`) |
+| Exp 07b — Pretrained `amazon/chronos-3-tiny` Daily Zero-Shot Benchmark | Complete & Executed | Job `5310132088274419712` (`us-west1`, `3m18s`), outperformed by Exp 06 on all 3 horizons (`-138.6` / `-1,588.9` / `-1,204.5 XP`) |
+| Exp 07a — GDELT v4 Single-Factor Ablation (`us-east1`) | Running | Job `6128714097107140608` (`JOB_STATE_RUNNING`, `exp_decay_5y`, `2016–2026`) |
+| Exp 08a/08b — `HAR+CQR` Null Decomposition, Leave-One-Group-Out Ablation & 21y Walk-Forward | Ready to Launch | Parallel `us-central1` (`exp08a`) + `us-west1` (`exp08b`) maxing `12/12` global vCPUs |
 
 ---
 
@@ -56,7 +60,8 @@ All research runs read directly from GCS; **no repeated Databento API fetches ar
 |---|---|---|---|
 | **FRED API** | `GVZCLS` (Gold Fear, `4,672` rows), `VIXCLS`, `DFII10` (10Y Real Yield), `T10YIE`, `DGS10`, `T10Y2Y`, `DTWEXBGS`, `FEDFUNDS`, `BAMLH0A0HYM2` | Shifted `+1` trading day for causal availability | `$0.00` |
 | **CFTC COT** (Socrata) | Disaggregated Gold Futures-Only (Managed Money, Producer/Merchant net `% OI`, `5,165` rows) | Shifted `+4` calendar days (Tuesday snapshot published Friday) | `$0.00` |
-| **GDELT DOC 2.0** | Global news volume/tone query | Returned `0` rows in initial run (API window/rate limits); left null, never fabricated | `$0.00` |
+| **GDELT DOC 2.0** | Global news volume/tone query | Returned `0` rows in initial run (HTTP `429` rate limits); left null, never fabricated | `$0.00` |
+| **GDELT 2.0 Events (BigQuery)** | `gdelt-bq.gdeltv2.events_partitioned` (`2015-02-18` – `2026-12-29`, `4,333` daily rows, lagged `+1 BDay`) | Numeric tone/Goldstein/conflict/force/mentions (`24.16 GB` billed; `gkg_partitioned` aborted at `2,332.81 GB` dry-run cap) | `$0.00` |
 
 ### 2.3 Reference Cost Check (Unfetched — Requires Approval)
 Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.json`) for `GLBX.MDP3` `2010-06-06` → `2026-12-28`:
@@ -158,6 +163,45 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 
 ---
 
+### Experiment 06 — `HAR-RV` + `CQR` + Huber Return Shrinkage + `CatBoost` + `PatchTST` + `Soft MoE` + Official FOMC
+- **Date:** `2026-12-30` | **Commit:** `221ebab` | **Job:** `6985258669034176512` (`pop-exp06-har-cqr-run-01`, `us-central1`, `32m55s`, `JOB_STATE_SUCCEEDED`, `cpu`) | **Run Tag:** `20261230T173029Z`
+- **Reports, Checkpoints & Charts:** [gold_exp06_har_cqr_report.md](reports/gold_exp06_har_cqr_report.md), [gold_exp06_20261230T173029Z.json](reports/gold_exp06_20261230T173029Z.json), `reports/figures/exp06_{1d,5d}_cum_xp_20261230T173029Z.png`, `gs://pop-research-nidal-dev-66b40/models/checkpoints/exp06_20261230T173029Z/xgb_v2_{1d,5d,20d}_2026.ubj`.
+- **Feature Store `v3`:** `gs://pop-research-nidal-dev-66b40/datasets/feature_store/v3/daily_mtf_macro_har.parquet` (`6,608` rows, `247` cols, `SHA-256: 98437c3ff11fef3648565cb212d3b3cb118028dd309cc1d8147f30c28b9f2c13`). Official `federalreserve.gov` FOMC statements (`fomc_official_count=162`, `OFFICIAL_VERIFIED`, excluding 8 unscheduled emergency cuts — note ~162 vs ~216 expected suggests some early 2000–2005 links may have been skipped), jump-robust `m5`/`h1` BV/Parkinson/Garman–Klass/VoV, `DFII5`/`T5YIE` slopes, rolling gold-vs-DXY/RY decoupling betas.
+- **Pre-Launch Bug Audit (`5dd282ad`):** Caught & fixed **15 bugs** before Run 01 (`HARVolForecaster` zero-fill, `HorizonLedgerV2` NaN guards, `PatchTST` empty-train mismatch, FOMC emergency-cut look-ahead leakage, `DiscountedPrequentialHedge` annual reset, `Dirichlet` `NaN*0`, `MoE` static scalar/quantile heads). Succeeded on first run!
+- **12-Year Out-of-Sample Summary (`2015–2026`, `n_features=126`, `48/48` PyTorch runs verified parameter updates per horizon):**
+
+| Horizon (`n_eff`) | Best Model | Cum XP | Brier Skill | LL Skill | Huber Skill | Pinball Skill | PICP80 | PICP50 | ECE | Boot `p` | Gate |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`1d`** (`3,014`) | `rolling_15y__discounted_hedge_meta` | **`+1,794.37`** | `+0.001828` | `+0.001670` | `+0.000199` | `+0.025278` | `0.8059` | `0.5040` | `0.0161` | **`0.0007`** | **`PASS`** |
+| **`1d`** (`3,014`) | `rolling_15y__val_stacked_ensemble` | `+1,786.05` | `+0.001714` | `+0.001575` | `+0.000173` | `+0.025583` | `0.8062` | `0.5040` | `0.0219` | **`0.0007`** | **`PASS`** |
+| **`1d`** (`3,014`) | `rolling_15y__two_regime_soft_moe` | `+1,783.76` | `+0.001702` | `+0.001564` | `+0.000169` | `+0.025591` | `0.8052` | `0.5036` | `0.0216` | **`0.0007`** | **`PASS`** |
+| **`1d`** (`3,014`) | `exp_decay_5y__catboost_cal_cqr` | `+1,550.02` | `+0.002383` | `+0.002193` | `+0.000138` | `+0.019592` | `0.7843` | `0.4824` | `0.0175` | **`0.0007`** | **`PASS`** |
+| **`1d`** (`3,014`) | `rolling_15y__patchtst_dir_cqr` | `+991.29` | `+0.000085` | `+0.000065` | `+0.000677` | `+0.016964` | `0.7963` | `0.4983` | `0.0265` | **`0.0047`** | **`PASS`** |
+| **`5d`** (`608`) | `rolling_15y__discounted_hedge_meta` | **`+295.44`** | `+0.001176` | `+0.001254` | `+0.000199` | `+0.017856` | `0.8158` | `0.5280` | `0.0418` | **`0.0247`** | **`PASS`** |
+| **`5d`** (`608`) | `exp_decay_5y__val_stacked_ensemble` | `+264.07` | `+0.002447` | `+0.002308` | `-0.000457` | `+0.013164` | `0.8043` | `0.5164` | `0.0468` | `0.0440` | `REJECT` |
+| **`20d`** (`155`) | `rolling_15y__discounted_hedge_meta` | `+171.33` | `+0.013793` | `+0.011329` | `-0.001549` | `+0.015074` | `0.8000` | `0.5097` | `0.0618` | `0.2538` | `REJECT` |
+| **`20d`** (`155`) | `exp_decay_5y__discounted_hedge_meta` | `+143.22` | `+0.013675` | `+0.012061` | `+0.002738` | `+0.005318` | `0.7935` | `0.5548` | `0.0725` | `0.2412` | `REJECT` |
+| **`20d`** (`155`) | `exp_decay_5y__patchtst_dir_cqr` | `-23.17` | **`+0.029347`** | **`+0.024684`** | **`+0.014965`** | `-0.063775` | `0.8065` | `0.4968` | `0.0637` | `0.5223` | `REJECT` |
+
+- **Key Scientific Breakthroughs & Referee Check Queued for Exp 08a:**
+  1. **First strict `5d` promotion-gate `PASS` (`+295.44 XP`, `p=0.0247`)** and **10/16** `1d` non-null models **`PASS`** (including standalone `PatchTST`, `CatBoost`, `LightGBM`, `Soft MoE`, `Val-Stacked`, and `Discounted Hedge`!).
+  2. **More than doubled `1d` XP (`+887 → +1,794`, `MaxDD 381 → 65`)** and flipped `5d` (`-98 → +295`, `MaxDD 377 → 101`), with conformal `PICP_80` hitting `0.78–0.81` and `PICP_50` hitting `0.48–0.53` across horizons!
+  3. **Critical Null-Fairness Audit (Queued in Exp 08a):** In Exp 06, `historical_drift_null` retained constant unscaled empirical quantiles while ML models used causal `HAR-RV` vol scaling + `CQR` offsets. **`Exp 08a`** equips the null itself with the exact same causal `HAR-RV + CQR` intervals and decomposes XP into `(xp_bs, xp_ll, xp_huber, xp_pinball)` to isolate pure ML feature skill from `HAR-RV` volatility skill!
+
+### Experiment 07b — Pretrained `amazon/chronos-3-tiny` Daily Zero-Shot Benchmark
+- **Date:** `2026-12-30` | **Commit:** `366c9d5` | **Job:** `5310132088274419712` (`us-west1`, `3m18s`, `JOB_STATE_SUCCEEDED`, `cpu`) | **Report:** [exp07b_chronos_daily_20261230T175519Z.json](reports/exp07b_chronos_daily_20261230T175519Z.json)
+- **Results (`context_len=128`, zero-shot daily):**
+
+| Horizon | `n_obs` | Cum XP | Brier Skill | LL Skill | Huber Skill | Pinball Skill | ECE | `PICP80` | `net_excess_bps` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`1d`** | `312` | **`-138.60`** | `-0.005759` | `-0.005693` | `-0.015556` | `+0.013934` | `0.0694` | `0.7532` | `+803.92` |
+| **`5d`** | `608` | **`-1,588.94`** | `-0.023646` | `-0.021604` | `-0.048528` | `-0.017691` | `0.0843` | `0.8536` | `-2,191.46` |
+| **`20d`** | `155` | **`-1,204.54`** | `-0.047364` | `-0.049397` | `-0.117491` | `-0.087786` | `0.1364` | `0.8968` | `-10,791.29` |
+
+- **Conclusion (Negative Result):** Frozen univariate foundation model (`Chronos-3 Tiny`) underperformed our domain-specific multi-feature Exp 06 system by `+1,376` to `+1,933 XP` across all horizons (only positive metric: `1d` `Pinball Skill +0.0139`).
+
+---
+
 ## 4. Open Limitations & Risks (For Paper Discussion)
 
 1. **Spot vs Futures Basis:** Kaggle `2004–2026` intraday data is OTC spot `XAUUSD` (`Europe/Athens` broker server time converted to UTC), whereas Databento `GC.v.0` `1h` (`2010–2026`) is exchange-traded COMEX futures (78 rollovers, basis rising from `~$1` ZIRP to `+$14.73/oz` in 2025). Source channels are kept strictly separate.
@@ -168,9 +212,15 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 
 ---
 
-## 5. Planned Next Phase (Active / Queued)
+## 5. GCP Live Quota Limits & Parallel Execution Envelope (`nidal-dev-66b40`)
 
-1. **Exp 06 (Next — Ready to Launch):** Feature Store `v3` (clean official scheduled `federalreserve.gov` FOMC statements, jump-robust BV/Parkinson/Garman–Klass vol, `DFII5`/`T5YIE` real-rate slope, rolling gold-vs-DXY/RY decoupling betas) + `HARVolForecaster`, Huber return-mean shrinkage, `CQR` conformal quantiles (`PICP_80`/`PICP_50`), `CatBoost MultiQuantile`, `CompactPatchTSTNet`, `PriorAnchoredDirichlet`, `TwoRegimeSoftMoE`, and continuous `DiscountedPrequentialHedge`.
-2. **Pretrained & GPU Benchmark (`NVIDIA_V100_GPUS=1`):** Benchmark daily-horizon `Chronos-3 Tiny` / `TTM-R2` zero-shot & fine-tuned heads on V100 vs `e2-standard-4` CPU.
-3. **GDELT 2.0 GKG BigQuery News Layer:** Strictly `_PARTITIONTIME`-filtered macro/geopolitical sentiment (`2015–present`), respecting `CC BY-NC` and FRED commercial ToS flags.
+- **Global `CPUS_ALL_REGIONS = 12`** → max **`3` concurrent `e2-standard-4` Colab Enterprise runtimes globally** (`us-central1`, `us-east1`, `us-west1`).
+- **Global `GPUS_ALL_REGIONS = 0`** → no GPUs currently usable despite regional `NVIDIA_V100_GPUS = 1` entries; requires Console quota increase (`https://console.cloud.google.com/iam-admin/quotas?project=nidal-dev-66b40`).
+- **Per-region `SSD_TOTAL_GB = 250`** → Colab Enterprise consumes `100 GB` hidden boot SSD per active runtime (max 2 per region).
+
+## 6. Planned Next Phase (Active / Queued)
+
+1. **Exp 07a (`us-east1`, Running — `6128714097107140608`):** Feature Store `v4` (`GDELT 2.0 Events`, `+1 BDay` lagged) single-factor ablation vs `v3` (`2016–2026`, `exp_decay_5y`).
+2. **Exp 08a (`us-central1`, Launching):** Strict `HAR+CQR` null decomposition (`xp_bs`/`xp_ll`/`xp_huber`/`xp_pinball`), 4 window policies, year-by-year & regime audits, and live unmatured forward briefings.
+3. **Exp 08b (`us-west1`, Launching):** Leave-one-feature-group-out causal ablation (`2015–2026`) + extended **21-year (`2006–2026`)** expanding walk-forward (`~260` `20d` non-overlapping obs).
 4. **Local Workstation Hygiene:** Confirm before removing legacy local 45-day `data/` folder (`cloud/migrate_to_gcs.ps1 -RemoveLocalAfterVerify`).
