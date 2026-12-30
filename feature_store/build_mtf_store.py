@@ -48,7 +48,7 @@ def _compute_tf_daily_rollup(
     # Convert broker server time (Europe/Athens) -> true UTC
     ts_expr = (
         pl.col("timestamp")
-        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", nonexistent="null")
+        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", non_existent="null")
         .dt.convert_time_zone("UTC")
     )
 
@@ -92,7 +92,7 @@ def _verify_xau_tz_alignment(gcs: GCSStore, xau_source_tz: str) -> dict[str, Any
     gc_pl = gcs.read_parquet_polars(gcs.dataset_processed_uri("gc_v0_1h_2010_2026.parquet"), columns=["timestamp", "close"])
     xau_pl = xau_pl.with_columns(
         pl.col("timestamp")
-        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", nonexistent="null")
+        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", non_existent="null")
         .dt.convert_time_zone("UTC")
         .dt.replace_time_zone(None)
         .alias("ts_utc")
