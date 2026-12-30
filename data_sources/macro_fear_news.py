@@ -123,6 +123,37 @@ def fetch_fred_series_pit(
     return out
 
 
+def _resolve_cot_keys(sample: dict[str, Any]) -> dict[str, str]:
+    """Resolve exact CFTC Socrata 72hh-3qpy column names (handles `_all` suffix variations)."""
+    keys = list(sample.keys())
+    excluded = ("spread", "change", "pct", "traders", "_old", "_other", "conc_")
+
+    def _find(exact_prefs: tuple[str, ...], must_have: tuple[str, ...]) -> str:
+        for pref in exact_prefs:
+            if pref in sample:
+                return pref
+        matches = [
+            k for k in keys
+            if all(tok in k for tok in must_have) and not any(ex in k for ex in excluded)
+        ]
+        # Prefer `_all` aggregate column if multiple match
+        matches.sort(key=lambda k: (0 if k.endswith("_all") else 1, len(k)))
+        if not matches:
+            raise KeyError(
+                f"Missing CFTC COT column for {must_have}; available matching keys: "
+                f"{[k for k in keys if any(t in k for t in must_have)]}"
+            )
+        return matches[0]
+
+    return {
+        "oi": _find(("open_interest_all", "open_interest"), ("open_interest",)),
+        "mm_l": _find(("m_money_positions_long_all", "m_money_positions_long"), ("m_money", "long")),
+        "mm_s": _find(("m_money_positions_short_all", "m_money_positions_short"), ("m_money", "short")),
+        "pm_l": _find(("prod_merc_positions_long_all", "prod_merc_positions_long"), ("prod_merc", "long")),
+        "pm_s": _find(("prod_merc_positions_short_all", "prod_merc_positions_short"), ("prod_merc", "short")),
+    }
+
+
 def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
     """Fetch weekly CFTC Disaggregated COMEX Gold (`088691`) Futures-Only COT with pagination.
 
@@ -141,6 +172,7 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
     used_fallback = False
     skipped_null = 0
     skipped_code = 0
+    schema_map: dict[str, str] | None = None
 
     try:
         while True:
@@ -163,6 +195,9 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
                 continue
             if not batch:
                 break
+            if schema_map is None:
+                schema_map = _resolve_cot_keys(batch[0])
+                print(f"[CFTC COT] Resolved schema: {json.dumps(schema_map)}", flush=True)
             for item in batch:
                 code = str(item.get("cftc_contract_market_code", "")).strip()
                 mkt = str(item.get("market_and_exchange_names", "")).upper()
@@ -170,11 +205,11 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
                     skipped_code += 1
                     continue
                 rd = item.get("report_date_as_yyyy_mm_dd")
-                oi_raw = item.get("open_interest_all")
-                mm_l_raw = item.get("m_money_positions_long_all")
-                mm_s_raw = item.get("m_money_positions_short_all")
-                pm_l_raw = item.get("prod_merc_positions_long_all")
-                pm_s_raw = item.get("prod_merc_positions_short_all")
+                oi_raw = item.get(schema_map["oi"])
+                mm_l_raw = item.get(schema_map["mm_l"])
+                mm_s_raw = item.get(schema_map["mm_s"])
+                pm_l_raw = item.get(schema_map["pm_l"])
+                pm_s_raw = item.get(schema_map["pm_s"])
                 if not rd or None in (oi_raw, mm_l_raw, mm_s_raw, pm_l_raw, pm_s_raw):
                     skipped_null += 1
                     continue
@@ -210,7 +245,9 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
             .reset_index(drop=True)
         )
         print(
-            f"[CFTC COT] COMEX Gold 088691: {len(df)} weekly releases (fallback={used_fallback}, skipped_code={skipped_code}, skipped_null={skipped_null})",
+            f"[CFTC COT] COMEX Gold 088691: {len(df)} weekly releases "
+            f"(mm_std={df['cot_mm_net_pct_oi'].std():.4f}, pm_std={df['cot_pm_net_pct_oi'].std():.4f}, "
+            f"fallback={used_fallback}, skipped_code={skipped_code}, skipped_null={skipped_null})",
             flush=True,
         )
         return df
