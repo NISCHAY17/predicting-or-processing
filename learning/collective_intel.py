@@ -121,7 +121,7 @@ def _newey_west_tstat(x: np.ndarray, y: np.ndarray, max_lag: int | None = None) 
     lag = max_lag if max_lag is not None else max(1, int(4.0 * ((n / 100.0) ** (2.0 / 9.0))))
     beta, *_ = np.linalg.lstsq(x, y, rcond=None)
     resid = y - x @ beta
-    bread = np.linalg.inv(x.T @ x)
+    bread = np.linalg.pinv(x.T @ x)
     # Meat matrix with Bartlett kernel
     S = (x * resid[:, None]).T @ (x * resid[:, None])
     for ell in range(1, min(lag, n - 1) + 1):
@@ -246,8 +246,9 @@ def run_collective_intel_experiment(
 
         # Deviation correlation matrix (true diversity check!)
         dev_mat = pd.DataFrame({a: full5[f"p_{a}"].astype(float) - 0.5 for a in agent_names})
-        corr_mat = dev_mat.corr().round(4).to_dict()
-        eigvals = np.linalg.eigvalsh(dev_mat.corr().to_numpy())
+        corr_df = dev_mat.corr().fillna(0.0).round(4)
+        corr_mat = corr_df.to_dict()
+        eigvals = np.linalg.eigvalsh(corr_df.to_numpy())
         eigvals = np.maximum(eigvals, 0.0)
         k_eff = float((eigvals.sum() ** 2) / max((eigvals ** 2).sum(), 1e-12))
     else:

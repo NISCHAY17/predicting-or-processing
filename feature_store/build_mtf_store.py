@@ -18,6 +18,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import polars as pl
 
@@ -78,10 +79,10 @@ def _compute_tf_daily_rollup(
         .sort("date")
     )
     pdf = agg.to_pandas()
-    pdf["date"] = pd.to_datetime(pdf["date"])
+    pdf["date"] = pd.to_datetime(pdf["date"]).astype("datetime64[ns]")
     # Shift intraday rollup +1 business day so day-t XAU close (potentially after GC=F 13:30 ET)
     # NEVER leaks into day-t GC=F 13:30 ET settlement prediction!
-    pdf["avail_date"] = pdf["date"] + pd.tseries.offsets.BDay(1)
+    pdf["avail_date"] = (pdf["date"] + pd.tseries.offsets.BDay(1)).astype("datetime64[ns]")
     feat_cols = [c for c in pdf.columns if c.startswith(f"{tf_label}_")]
     return pdf[["avail_date"] + feat_cols].drop_duplicates("avail_date", keep="last").reset_index(drop=True)
 
@@ -98,8 +99,9 @@ def _verify_xau_tz_alignment(gcs: GCSStore, xau_source_tz: str) -> dict[str, Any
         .alias("ts_utc")
     ).drop_nulls(subset=["ts_utc"]).sort("ts_utc")
     xp = xau_pl.to_pandas().drop_duplicates("ts_utc", keep="first")
+    xp["ts_utc"] = pd.to_datetime(xp["ts_utc"]).astype("datetime64[ns]")
     gp = gc_pl.to_pandas()
-    gp["ts_utc"] = pd.to_datetime(gp["timestamp"]).dt.tz_convert("UTC").dt.tz_localize(None)
+    gp["ts_utc"] = pd.to_datetime(gp["timestamp"]).dt.tz_convert("UTC").dt.tz_localize(None).astype("datetime64[ns]")
     gp = gp.sort_values("ts_utc").drop_duplicates("ts_utc", keep="first")
     xp["xr"] = np.log(xp["close"] / xp["close"].shift(1))
     gp["gr"] = np.log(gp["close"] / gp["close"].shift(1))
@@ -144,6 +146,7 @@ def build_feature_store_v1(
         ("h4", "XAU_4h_data.parquet"),
     ]
     fused = daily_df.sort_values("date").reset_index(drop=True)
+    fused["date"] = pd.to_datetime(fused["date"]).astype("datetime64[ns]")
     tf_stats: dict[str, Any] = {}
     for tf_label, pq_file in tf_map:
         try:

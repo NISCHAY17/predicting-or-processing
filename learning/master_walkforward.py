@@ -213,7 +213,7 @@ def _run_20y_comparison_horizon(
             weight_audit.append({"policy": policy, "horizon": h_label, "year": ty, "model": "resmlp", **mlp_info, "gamma_cal": g_mlp})
 
             # Compact Causal TCN
-            X_all_imp, _ = _impute_fit_transform(X_fit_raw, X_all_raw)
+            _, X_all_imp = _impute_fit_transform(X_fit_raw, X_all_raw)
             out_tcn_val, out_tcn_te, vp_val, vp_te, tcn_info = train_and_predict_tcn(
                 X_all_imp, fit_idx, yc_fit, ye_fit, s_fit,
                 val_idx, yc_val, ye_val, s_val,
@@ -280,7 +280,7 @@ def _run_20y_comparison_horizon(
 
             # Build latest forecast scenario snapshot for the daily research briefing
             if policy == "expanding" and ty == eval_years[-1]:
-                last_row = valid.iloc[-1]
+                last_row = valid.iloc[step_te[-1]]
                 p_ref = float(last_row["close"])
                 mu_tot = float(last_row["_mu_trail_h"] + out_xgb_te.pred_ret_excess[-1])
                 q_tot = out_xgb_te.quantiles_excess[-1] + float(last_row["_mu_trail_h"])
@@ -288,6 +288,7 @@ def _run_20y_comparison_horizon(
                 latest_briefing_block = {
                     "horizon": h_label,
                     "as_of_date": str(last_row["date"].date()),
+                    "latest_matured_bar_date": str(valid.iloc[-1]["date"].date()),
                     "model_source": f"expanding__xgboost_cal (gamma={g_xgb:.2f})",
                     "probs": {
                         "down": round(float(out_xgb_te.probs_3[-1, 0]), 4),
