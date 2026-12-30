@@ -384,6 +384,7 @@ def _run_horizon_cycle(
     replay_buf.mature_due(current_ts=val_max_ts, actual_return_lookup=lambda r: actual_lookup.get(r.prediction_id))
 
     # 6. UNTOUCHED HOLDOUT TEST EVALUATION (read-only! zero tuning or updates!)
+    print(f"[{horizon}] Starting untouched holdout test evaluation...", flush=True)
     huber_delta_bps = reward_engine.config.huber_delta_bps
     test_results: dict[str, Any] = {
         "climatology_null": _eval_forecasts_non_overlapping(
@@ -417,10 +418,16 @@ def _run_horizon_cycle(
             )
 
     if chronos_bench is not None:
-        # Evaluate Chronos-3 Tiny on strided non-overlapping holdout checkpoints
+        # Evaluate Chronos-3 Tiny on strided non-overlapping holdout checkpoints (capped for CPU speed)
         c_outs: list[ForecastOutput] = []
         c_actuals: list[float] = []
-        for pos in range(0, len(idx_te), max(chronos_eval_stride, horizon_bars)):
+        stride = max(chronos_eval_stride, horizon_bars)
+        eval_positions = list(range(0, len(idx_te), stride))
+        print(
+            f"[{horizon}] Running Chronos-3 Tiny on {len(eval_positions)} non-overlapping holdout points...",
+            flush=True,
+        )
+        for pos in eval_positions:
             r_idx = int(idx_te[pos])
             if r_idx < 64:
                 continue
@@ -544,6 +551,7 @@ def main() -> None:
 
     horizons_out: dict[str, Any] = {}
     for horizon, h_bars in (("15m", 15), ("60m", 60)):
+        print(f"[{horizon}] Starting closed-loop adaptive cycle...", flush=True)
         horizons_out[horizon] = _run_horizon_cycle(
             df_raw=df,
             horizon=horizon,
@@ -553,6 +561,7 @@ def main() -> None:
             enable_ttm=not args.disable_ttm,
             enable_chronos=not args.disable_chronos,
         )
+        print(f"[{horizon}] Completed and persisted to GCS.", flush=True)
 
     full_summary = {
         "run_tag": run_tag,

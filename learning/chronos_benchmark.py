@@ -97,10 +97,17 @@ class Chronos3TinyBenchmark:
         cum_idx = np.cumsum(np.nan_to_num(rets, nan=0.0))
         cum_idx = cum_idx - cum_idx[-1]
 
+        # Use a uniform 1-minute sequential grid because Chronos models operate on
+        # sequential numeric bars and `predict_df` rejects irregular Globex gaps
+        # (maintenance breaks, weekends, holidays).
+        end_ts = pd.Timestamp(ts[-1])
+        if end_ts.tzinfo is not None:
+            end_ts = end_ts.tz_convert("UTC").tz_localize(None)
+        reg_ts = pd.date_range(end=end_ts, periods=ctx_len, freq="1min", tz="UTC")
         context_df = pd.DataFrame(
             {
                 "id": ["gc_1m"] * ctx_len,
-                "timestamp": pd.to_datetime(ts, utc=True),
+                "timestamp": reg_ts,
                 "target": cum_idx,
             }
         )
@@ -119,14 +126,15 @@ class Chronos3TinyBenchmark:
         q_vals: list[float] = []
         q_out: dict[str, float] = {}
         for q in self.quantile_levels:
-            col = str(q)
-            if col in pred_df.columns:
-                val = float(last_row[col])
+            if str(q) in pred_df.columns:
+                val = float(last_row[str(q)])
+            elif q in pred_df.columns:
+                val = float(last_row[q])
             elif f"q{q}" in pred_df.columns:
                 val = float(last_row[f"q{q}"])
             else:
                 raise KeyError(
-                    f"Expected quantile column '{col}' in Chronos-3 output columns: "
+                    f"Expected quantile column '{q}' in Chronos-3 output columns: "
                     f"{list(pred_df.columns)}"
                 )
             q_vals.append(val)
