@@ -112,14 +112,24 @@ class Chronos3TinyBenchmark:
             }
         )
 
-        pred_df = self._pipeline.predict_df(
-            context_df=context_df,
-            prediction_length=horizon_bars,
-            quantile_levels=self.quantile_levels,
-            id_column="id",
-            timestamp_column="timestamp",
-            target="target",
-        )
+        import inspect
+
+        sig_params = inspect.signature(self._pipeline.predict_df).parameters
+        df_kwargs: dict[str, Any] = {
+            "prediction_length": horizon_bars,
+            "quantile_levels": self.quantile_levels,
+            "id_column": "id",
+            "timestamp_column": "timestamp",
+            "target": "target",
+        }
+        if "df" in sig_params:
+            df_kwargs["df"] = context_df
+        else:
+            df_kwargs["context_df"] = context_df
+
+        # Drop any optional keyword not accepted by this Chronos 3.0 build
+        df_kwargs = {k: v for k, v in df_kwargs.items() if k in sig_params}
+        pred_df = self._pipeline.predict_df(**df_kwargs)
 
         # Final horizon step gives cumulative return from t to t + horizon_bars
         last_row = pred_df.iloc[-1]
