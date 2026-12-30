@@ -22,6 +22,9 @@
 | Phase A Cross-Source Audit (`XAU_1h` vs `GC.v.0 1h`) | Complete & Verified | Job `6555164904620294144`, `reports/reconciliation_xau_vs_gcv0.md` |
 | Audit 3 Cloud Verification Suite (9 checks) | **Passed (100%)** | `reports/audit3_verification.json` (`AUDIT_3_PASSED`) |
 | Exp 04 — 20y Walk-Forward (`1d`/`5d`/`20d`), Discovery (DSR+BY-FDR), & Phase E Collective Intelligence | Complete & Executed | Job `2532324537471598592` (`JOB_STATE_SUCCEEDED`), `reports/gold_self_evolving_market_research.md` |
+| Feature Store `v2` (ALFRED `output_type=4` + stationary MTF + cross-asset spreads) | Complete & Verified | `datasets/feature_store/v2/` (`214` cols, `SHA-256: c000ef33...e4afe`) |
+| Exp 05 — 12-Year (`2015–2026`) Smarter Models, 4 Window Policies, Ensembles & Charts | Complete & Executed | Job `1927294075032043520` (`JOB_STATE_SUCCEEDED`), `9/36` `1d` models **`PASS`** (`p=0.0047`), `reports/gold_exp05_smarter_models_report.md` |
+| Exp 06 — `HAR-RV`, `CQR`, Huber Return Shrinkage, `CatBoost`, `PatchTST`, `Soft MoE`, Official FOMC | Ready to Launch | Pre-audited (`15/15` bugs fixed) & lint-clean; `notebooks/colab/exp06_har_cqr_run.ipynb` |
 
 ---
 
@@ -130,6 +133,29 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
   - Anti-circularity Newey–West HAC (`jsd_no_fv`, `lag=6`): to `log(|fut_move|)` `coef=+0.0165, t=+0.3632, p=0.7165` (null — no volatility information beyond trailing `rvol`); to `best_agent_brier` `coef=-0.0085, t=-1.7773, p=0.0758` (marginal negative slope).
 - **Important Caveat:** `2024–2026` was a strong secular gold bull market, and `20d` has only `n_eff = 38` non-overlapping observations. Statistical significance tests across longer rolling windows (`2015–2026`) and `V100` vs CPU benchmarking remain next steps before promoting any champion.
 
+### Experiment 05 — Multi-Decade (`2015–2026`) Smarter Models, Ensembles & Window Sensitivity
+- **Date:** `2026-12-30` | **Commit:** `e9b2176` | **Job:** `1927294075032043520` (`pop-exp05-smarter-run-01`, `40m55s`, `JOB_STATE_SUCCEEDED`, `cpu`) | **Run Tag:** `20261230T164550Z`
+- **Reports, Checkpoints & Charts:** [gold_exp05_smarter_models_report.md](reports/gold_exp05_smarter_models_report.md), [gold_exp05_20261230T164550Z.json](reports/gold_exp05_20261230T164550Z.json), `reports/figures/exp05_{5d_cum_xp,policy_brier_skill,scenario_fan}_20261230T164550Z.png`, `gs://pop-research-nidal-dev-66b40/models/checkpoints/exp05_20261230T164550Z/xgb_v2_{1d,5d,20d}_2026.ubj`.
+- **Feature Store `v2`:** `gs://pop-research-nidal-dev-66b40/datasets/feature_store/v2/daily_mtf_macro_enriched.parquet` (`6,608` rows, `214` cols, `SHA-256: c000ef3367331acfacc2855429e7a05f6591c3aeba1941d0e4e830b7cf8e4afe`). Added unrevised **ALFRED `output_type=4`** initial prints (`CPI=6,608`, `PCE=6,346`, `NFP=6,599`, `UNRATE=6,599` anchored to `realtime_start + 1 BDay`), stationary MTF z-scores, `GLD`/`TIP`/`DXY` spreads, Kaufman ER, higher moments.
+- **Data Audit Catch (Logged Honestly):** FRED `release_id=101` returned `3,885` daily target-rate/metadata log dates rather than ~8×/yr FOMC statement days, making `is_fomc_day`/`fomc_within_1d` noisy in `v2`. Replaced in **Exp 06 (`v3`)** with official scheduled `federalreserve.gov` statement URLs excluding unscheduled emergency cuts. Also note `PrequentialHedgeMeta` reset at each Jan 1 year boundary in Exp 05 (fixed to persist continuously across all 12 years in Exp 06).
+- **12-Year Out-of-Sample Summary (`2015–2026`, `288/288` PyTorch runs verified updated parameters):**
+
+| Horizon (`n_eff`) | Best Model | Cum XP | Brier Skill | LL Skill | Huber Skill | Pinball Skill | ECE | Boot `p(XP>0)` | Gate |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`1d`** (`3,014`) | `rolling_15y__prequential_hedge_meta` | **`+887.14`** | `+0.001104` | `+0.001000` | `-0.002851` | `+0.015633` | `0.0292` | **`0.0047`** | **`PASS`** |
+| **`1d`** (`3,014`) | `expanding__prequential_hedge_meta` | `+858.04` | `+0.001635` | `+0.001472` | `-0.002924` | `+0.013780` | `0.0232` | **`0.0073`** | **`PASS`** |
+| **`1d`** (`3,014`) | `expanding__val_stacked_ensemble` | `+829.08` | `+0.001599` | `+0.001427` | `-0.003258` | `+0.013825` | `0.0269` | **`0.0073`** | **`PASS`** |
+| **`5d`** (`608`) | `exp_decay_5y__prequential_hedge_meta` | `-57.37` | `+0.001014` | `+0.000984` | `-0.014723` | `+0.006994` | `0.0341` | `0.5983` | `REJECT` |
+| **`20d`** (`155`) | `rolling_15y__disagreement_gated_ens` | `+157.75` | `+0.013637` | `+0.011579` | `-0.008206` | `+0.015588` | `0.0529` | `0.3165` | `REJECT` |
+| **`20d`** (`155`) | `rolling_15y__resmlp_v2_cal` | `+53.69` | `+0.013651` | `+0.009912` | `-0.045580` | `+0.024894` | `0.0458` | `0.4497` | `REJECT` |
+
+- **Key Scientific Breakthroughs & Honest Caveats:**
+  1. **First Promotion-Gate Passes (`1d`, `9/36` configs):** Online `prequential_hedge_meta` beat EVERY individual model on **4/4 window policies** on `1d` (`rolling_15y`, `expanding`, `rolling_10y`, `exp_decay_5y`), and **`9`** ensemble/meta configs passed `Brier>0 & Pinball>0 & p_boot<0.05 & ECE<=0.08` over 12 years including bear (`2015`), COVID (`2020`), rate shock (`2022`), and bull (`2024–26`).
+  2. **Root-Cause Diagnosis for Exp 06:** Probability (`Brier`/`LL`) and quantile (`Pinball`) skills were **positive across `1d`, `5d`, AND `20d`**, yet **unshrunk point-return forecasts hurt `huber_skill` everywhere (`-0.001` to `-0.312`)** (e.g., `5d` 2015 tied null `brier_3c=0.66696` while losing `-214 XP` on raw `mu_hat`). Exp 06 directly introduces `fit_return_shrinkage_alpha` + `CQR` + `HAR-RV`.
+  3. **Probabilistic Skill ≠ Automatic Trading Profit:** `1d` `net_excess_bps_total` varied sharply across policies (`expanding__prequential_hedge_meta` `+4,010.8 bps` vs `rolling_15y__prequential_hedge_meta` `-418.6 bps`). Forecasts should be used for probabilistic risk/regime sizing, not raw high-turnover trading.
+  4. **Regime & Feature Evidence:** Edge concentrated in **high volatility** (`1d` `+360.1 XP`, `5d` `+91.7 XP`) and **falling real yields** (`1d` `+525.8 XP`). Top features across horizons validated **`v2` additions**: `alfred_cpi_surp_12m` (`#4` on `20d`), `gold_minus_tip_20d`, `gold_minus_dxy_20d`, `kaufman_er_20d`, `dist_low_60d`, `price_ma200_z`, `h1_body_eff_ma5`.
+  5. **Phase E Collective Intelligence (`K_eff` & Consensus Advantage):** Consensus Brier beat **every single disjoint agent** on BOTH `5d` (`n=964`, `K_eff=4.106`, **`0.248383`** vs best `0.248719`) AND `20d` (`n=246`, `K_eff=3.443`, **`0.249282`** vs best `0.254914`). Disagreement (`jsd_no_fv`) remained statistically null for future volatility beyond trailing `rvol` (`5d p=0.7165`, `20d p=0.9893`).
+
 ---
 
 ## 4. Open Limitations & Risks (For Paper Discussion)
@@ -142,9 +168,9 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 
 ---
 
-## 5. Planned Next Phase (Not Yet Started)
+## 5. Planned Next Phase (Active / Queued)
 
-1. **Multi-Decade Window Sensitivity & Significance:** Run `10y` and `15y` rolling vs expanding walk-forward across `2015–2026` with paired block-bootstrap and Clark–West tests (testing whether rolling GBDT edge persists outside the `2024–2026` bull market).
-2. **Phase D Expansion (Macro Vintages & News):** Add ALFRED point-in-time vintage series (`CPIAUCSL`, `PCEPI`, `PAYEMS`), historical FOMC decision timestamps, and GDELT 2.0 GKG BigQuery (`gdelt-bq.gdeltv2.gkg_partitioned`, strictly `_PARTITIONTIME`-filtered). Note licensing traps (`ProsusAI/finbert` and `FNSPID` are non-commercial `CC BY-NC`; FRED ToS restricts commercial ML).
-3. **Pretrained & GPU Benchmarks:** Benchmark daily-horizon `Chronos-3 Tiny` / `TTM-R2` / `PatchTST` and compare `NVIDIA_V100_GPUS=1` vs `e2-standard-4` CPU.
+1. **Exp 06 (Next — Ready to Launch):** Feature Store `v3` (clean official scheduled `federalreserve.gov` FOMC statements, jump-robust BV/Parkinson/Garman–Klass vol, `DFII5`/`T5YIE` real-rate slope, rolling gold-vs-DXY/RY decoupling betas) + `HARVolForecaster`, Huber return-mean shrinkage, `CQR` conformal quantiles (`PICP_80`/`PICP_50`), `CatBoost MultiQuantile`, `CompactPatchTSTNet`, `PriorAnchoredDirichlet`, `TwoRegimeSoftMoE`, and continuous `DiscountedPrequentialHedge`.
+2. **Pretrained & GPU Benchmark (`NVIDIA_V100_GPUS=1`):** Benchmark daily-horizon `Chronos-3 Tiny` / `TTM-R2` zero-shot & fine-tuned heads on V100 vs `e2-standard-4` CPU.
+3. **GDELT 2.0 GKG BigQuery News Layer:** Strictly `_PARTITIONTIME`-filtered macro/geopolitical sentiment (`2015–present`), respecting `CC BY-NC` and FRED commercial ToS flags.
 4. **Local Workstation Hygiene:** Confirm before removing legacy local 45-day `data/` folder (`cloud/migrate_to_gcs.ps1 -RemoveLocalAfterVerify`).
