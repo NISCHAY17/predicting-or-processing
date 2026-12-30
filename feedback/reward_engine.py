@@ -14,7 +14,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-HorizonLabel = Literal["15m", "60m"]
+HorizonLabel = Literal["15m", "60m", "1d", "5d", "20d"]
 
 
 class PredictionOutcomeRecord(BaseModel):

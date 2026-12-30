@@ -223,12 +223,13 @@ def run_collective_intel_experiment(
     full5 = panel[panel["k_active"] == 5].dropna(subset=["jsd_no_fv", "rvol_10d_bps", "rvol_30d_bps"]).copy()
 
     # Individual agent Brier scores on common 5-agent window
-    agent_brier: dict[str, float] = {}
+    agent_brier: dict[str, float | None] = {}
     for agent in agent_names:
         pv = full5[f"p_{agent}"].astype(float).to_numpy()
         yv = full5["actual_up"].to_numpy(dtype=float)
-        agent_brier[agent] = round(float(np.mean((pv - yv) ** 2)), 6) if len(pv) else float("nan")
-    best_agent = min(agent_brier, key=lambda a: agent_brier[a]) if agent_brier else agent_names[0]
+        agent_brier[agent] = round(float(np.mean((pv - yv) ** 2)), 6) if len(pv) else None
+    valid_ab = {k: v for k, v in agent_brier.items() if v is not None}
+    best_agent = min(valid_ab, key=lambda a: valid_ab[a]) if valid_ab else agent_names[0]
     p_best = full5[f"p_{best_agent}"].astype(float).to_numpy()
     full5["best_agent_brier"] = (p_best - full5["actual_up"].to_numpy(dtype=float)) ** 2
     full5["log_fut_abs"] = np.log(np.maximum(full5["fut_abs_bps"].to_numpy(dtype=float), 1.0))
