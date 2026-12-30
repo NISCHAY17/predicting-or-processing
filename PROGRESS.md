@@ -96,7 +96,7 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 - **Key Scientific Findings:**
   1. **Structural drift dominance:** Gold exhibits a ~`55.1%` 5-day upward base rate over 2002–2026; naive tactical shorting without drift adjustment incurs severe penalties.
   2. **Consistent macro drivers discovered autonomously:** Without hard-coding rules, evolutionary genomes repeatedly selected **`gvz_vix_ratio`** (gold fear vs equity fear, dominant `2010–2024`), **`fred_real_yield_10y`** (10Y TIPS real yield, dominant across 11 annual folds including `2020–2026`), and **`rvol_10d_bps` / `rvol_30d_bps` / `atr_14_bps`** (volatility regime).
-  3. **Regime-dependent ML edge:** `xgb_aging_replay` beat `climatology_null` Brier in crisis/pivot years (`2003`, `2007`, `2013`, `2019`, `2020`, `2021`, `2024`) — supporting conditional/regime-gated modeling rather than always-on directional betting.
+  3. **Regime-dependent ML edge:** `xgb_aging_replay` beat `climatology_null` Brier in **8/25** years (`2003`, `2007`, `2012`, `2013`, `2019`, `2020`, `2021`, `2024`) — supporting conditional/regime-gated modeling rather than always-on directional betting.
 
 ---
 
