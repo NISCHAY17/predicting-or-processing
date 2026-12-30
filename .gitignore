@@ -1,16 +1,29 @@
 # Environments & secrets
 .env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 *.py[cod]
 *$py.class
+*credentials*.json
+*service*account*.json
+*.pem
+*.key
 
-# Data & large binaries (never commit raw/large market data or secrets)
+# Data, model weights, archives & large binaries (never commit restricted data or standalone PDF)
+data/
 data/raw/
 data/processed/
 *.parquet
 *.dbn
 *.dbn.zst
+*.csv
+*.ubj
+*.pt
+*.pth
+*.tar.gz
+*.pdf
 
 # IDE / OS
 .vscode/

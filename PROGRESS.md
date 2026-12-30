@@ -1,8 +1,40 @@
-# PREDICTING or Processing — Research Progress Log
+# PREDICTING / Processing — Research Progress Log
 
-> **Purpose:** Living chronological lab notebook for **PREDICTING or Processing**, documenting exact data provenance, costs, experiments (including failed runs and negative results), statistical safeguards, findings, and open questions for research paper preparation.  
+> **Submission:** LGP AI/ML CL Team 2 — **Nischay** (Team Lead), **Arjun Patil** (Team Member), **Shashwat** (Team Member)  
+> **Closure Date:** **30 December 2026**  
+> **Purpose:** Living chronological lab notebook for **PREDICTING / Processing**, documenting exact data provenance, costs, experiments (including failed runs, unexecuted drafts, and negative results), statistical safeguards, findings, and limitations.  
 > **Guiding Question:** *Is the system genuinely learning to predict changing market behaviour—or merely processing and overfitting patterns from the past?*  
-> **Execution Policy:** Strict **Cloud-Only Execution** on GCP Colab Enterprise (`nidal-dev-66b40`, `us-central1`) with canonical storage in Google Cloud Storage (`gs://pop-research-nidal-dev-66b40/`).
+> **Execution Policy:** Strict **Cloud-Only Execution** on GCP Colab Enterprise (`us-central1`, `us-east1`, `us-west1`) with canonical storage in Google Cloud Storage (private bucket, uniform bucket-level access, public-access prevention enabled).
+
+---
+
+## RESEARCH CLOSURE — 30 DECEMBER 2026
+
+> **Closure Principle:** No new experiments, training jobs, sweeps, retries, or automatic continuation loops were started after receiving the closure directive. In-flight cloud execution was **left running untouched** to finish normally without interruption. Whatever valid research state exists as of **30 December 2026** is recorded faithfully below.
+
+### Snapshot of Closing State
+
+| Dimension | Actual Verified State as of 30 December 2026 |
+|---|---|
+| **What has been built** | End-to-end cloud-only quantitative research pipeline (`src/pop/`, `cloud/`, `data_sources/`, `reconciliation/`, `feature_store/`, `feedback/`, `learning/`), versioned GCS feature stores (`v1`–`v3`), Game Engine v2 strictly proper scoring ledger, 9-check Audit 3 cloud verification suite, experiment registry (`experiments/registry.jsonl`), and Colab Enterprise execution notebooks. |
+| **Research completed** | **Exp 01** (45d `GC.FUT` `5m` linear baselines), **Exp 02** (`15m`/`60m` adaptive TTM-R2 / Chronos-3 Tiny / XGB / LinUCB), **Exp 03** (`2001–2026` aging `5d` + Game Engine v1), **Phase A** cross-source audit (`XAU_1h` vs `GC.v.0 1h`), **Audit 3** (`9/9` passed), **Exp 04** (`2024–2026` 20y expanding vs rolling walk-forward + DSR/BY-FDR discovery + Phase E collective intelligence), **Exp 05** (`2015–2026` 4-policy smarter models & charts), **Exp 06** (`2015–2026` `HAR-RV` + `CQR` + Huber shrinkage + `CatBoost` + `PatchTST` + `Soft MoE` + continuous `DiscountedPrequentialHedge`), and **Exp 07b** (zero-shot daily `amazon/chronos-3-tiny` benchmark). |
+| **Latest verified results demonstrate** | Domain-specific multi-feature probabilistic models + ensembles improved steadily from negative short-horizon baselines (**Exp 01–02**) to statistically significant 12-year (`2015–2026`) out-of-sample proper-scoring gains (**Exp 06**): `1d rolling_15y__discounted_hedge_meta` **`+1,794.37 XP`** (`p_boot=0.0007`, `ECE=0.0161`, `PICP80=0.8059`, `PASS`), **`5d rolling_15y__discounted_hedge_meta` `+295.44 XP`** (first `5d` strict gate **`PASS`**, `p_boot=0.0247`), and **`20d rolling_15y__discounted_hedge_meta` `+171.33 XP`** (`p_boot=0.2538`, `REJECT` due to `n_eff=155` & `Huber=-0.001549`). Exp 06 outperformed frozen zero-shot `amazon/chronos-3-tiny` (**Exp 07b**: `-138.60 / -1,588.94 / -1,204.54 XP`) across all three horizons. **Crucial caveat:** forecasting skill ≠ automatic trading profitability (`net_excess_bps` varied sharply with policy and turnover). |
+| **Infrastructure in place** | GCP Colab Enterprise across 3 CPU regions (`e2-standard-4`, 50 GB disk, 30m idle shutdown; global `CPUS_ALL_REGIONS=12`, **`GPUS_ALL_REGIONS=0`**, regional `SSD_TOTAL_GB=250`), private GCS bucket with uniform bucket-level access, GCP Secret Manager (`DATABENTO_API_KEY`, `FRED_API_KEY`, `KAGGLE_API_TOKEN`), GitHub source repository (`NISCHAY17/predicting-or-processing`). Total historical Databento API spend: **`$1.5059`**. |
+| **Data collected & processed** | Kaggle Spot `XAUUSD` `2004–2026` (9 timeframes, `6.79M` `1m` rows, `$0`), Databento `GC.v.0` `1h` (`2010–2026`, `98,827` rows, `$0.9793`), Databento `GC.FUT` `1m` (`45d`, `40,906` rows, `$0.5266`), Yahoo Finance daily cross-assets (`2000–2026`, `6,608` rows, `$0`), FRED/ALFRED macro & unrevised `output_type=4` prints (`$0`), CFTC COT `088691` (`5,164`–`5,165` rows, `$0`), official `federalreserve.gov` FOMC dates (`162` scheduled statements, excluding 8 emergency cuts), and GDELT 2.0 Events BigQuery daily (`2015–2026`, `4,333` rows, `24.16 GB` billed, `$0` free tier). **Raw/processed datasets and model weights are stored exclusively in GCS, never committed to Git.** |
+| **Key limitations remaining** | (1) **Null fairness caveat in Exp 06:** `historical_drift_null` kept constant unscaled empirical quantiles while ML models used causal `HAR-RV` + `CQR` intervals; (2) No family-wise multiple-testing correction across all Exp 04–06 model/policy trials; (3) `20d` sample size (`n_eff=155`) lacks statistical power; (4) `fomc_official_count=162` vs `~216` expected suggests some early 2000–2005 URLs may have been skipped; (5) `GDELT` DOC API hit HTTP `429` and `gkg_partitioned` (`2,332.81 GB`) exceeded free BigQuery cap; (6) `GPUS_ALL_REGIONS=0` blocked GPU fine-tuning benchmarks; (7) Licensing traps (`ProsusAI/finbert` & `FNSPID` are `CC BY-NC`; FRED ToS restricts commercial ML training). |
+| **NOT yet independently validated** | Independent forward holdout (`2027+`), matched `HAR+CQR` null decomposition, leave-one-feature-group-out causal ablation, paired Diebold–Mariano test against `Chronos-3 Tiny` on identical indices, `2006–2026` extended walk-forward (including GFC 2008), full slippage/cost break-even sweep, and conditional coverage stress tests across crisis regimes. |
+| **Active / in-flight task at closure** | **`pop-exp07a-gdelt-ablation-01`** (Colab Enterprise Job `6128714097107140608`, `us-east1`, started `2026-12-30T17:53:26Z`) remained `JOB_STATE_RUNNING` during closure audit — **deliberately NOT killed or interrupted**, allowed to complete naturally. No results from Exp 07a are claimed here. |
+| **Deliberately paused work** | Automatic loops, retries, and launches of **Exp 08a** (`learning/exp08a_null_decomp.py`) and **Exp 08b** (`learning/exp08b_ablation_21y.py`) were **halted prior to execution** (draft files exist in the repo as committed pre-closure at `258960d`, **never executed**). All subsequent work is captured in [FUTURE_WORK_AND_RESEARCH_ROADMAP.md](FUTURE_WORK_AND_RESEARCH_ROADMAP.md). |
+
+### Historical Content Map (Sections A–G)
+
+- **A. Project Overview & Objectives** → Section 1 & Guiding Question above (`PREDICTING` probabilistic forecasting system; research only, not a buy/sell bot).
+- **B. Technical Architecture** → Ingestion, canonical GCS warehouse, Phase A reconciliation, causal multi-timeframe feature stores (`v1`–`v3`), baseline/GBDT/neural/ensemble models, calibration (`residual gamma`, `Diagonal Dirichlet`, Huber shrinkage, `CQR`), `Soft MoE`, `DiscountedPrequentialHedge`, and Game Engine v2 evaluation (Sections 1–3).
+- **C. Dataset Provenance & Licensing** → Section 2 (plus redistribution note: no raw Kaggle, CME/Databento, or restricted datasets are published in Git).
+- **D. Timestamp & Data-Quality Discoveries** → `Europe/Athens -> UTC` DST correction & spot/futures separation documented under Experiment 04 Phase A (Section 3) and `reports/reconciliation_xau_vs_gcv0.md`.
+- **E. Complete Research History (`Exp 01`–`Exp 06` + `07b`)** → Section 3 below (chronological, preserving failed iterations and negative results).
+- **F. Latest Results & Forecasting vs Profitability** → Exp 06 & Exp 07b tables in Section 3 (explicitly separating proper-scoring skill from `net_excess_bps`).
+- **G. Failures, Limitations & Future Phase** → Sections 3–4 below, plus [FUTURE_WORK_AND_RESEARCH_ROADMAP.md](FUTURE_WORK_AND_RESEARCH_ROADMAP.md).
 
 ---
 
@@ -27,8 +59,8 @@
 | Exp 06 — `HAR-RV`, `CQR`, Huber Return Shrinkage, `CatBoost`, `PatchTST`, `Soft MoE`, Official FOMC | **Complete & Executed** | Job `6985258669034176512` (`JOB_STATE_SUCCEEDED`, `32m55s`), `1d` **`+1,794.37 XP`** (`p=0.0007`), **`5d` `+295.44 XP` FIRST `PASS` (`p=0.0247`)**, `reports/gold_exp06_har_cqr_report.md` |
 | GDELT 2.0 Events BigQuery (`2015–2026`, `$0` free tier) | Complete & Verified | Job `8136140854449405952` (`us-west1`, `1m26s`), `4,333` rows (`24.16 GB` billed, `SHA-256: 8ad52c49...c29`) |
 | Exp 07b — Pretrained `amazon/chronos-3-tiny` Daily Zero-Shot Benchmark | Complete & Executed | Job `5310132088274419712` (`us-west1`, `3m18s`), outperformed by Exp 06 on all 3 horizons (`-138.6` / `-1,588.9` / `-1,204.5 XP`) |
-| Exp 07a — GDELT v4 Single-Factor Ablation (`us-east1`) | Running | Job `6128714097107140608` (`JOB_STATE_RUNNING`, `exp_decay_5y`, `2016–2026`) |
-| Exp 08a/08b — `HAR+CQR` Null Decomposition, Leave-One-Group-Out Ablation & 21y Walk-Forward | Ready to Launch | Parallel `us-central1` (`exp08a`) + `us-west1` (`exp08b`) maxing `12/12` global vCPUs |
+| Exp 07a — GDELT v4 Single-Factor Ablation (`us-east1`) | Running at closure (not killed) | Job `6128714097107140608` (`JOB_STATE_RUNNING`, `exp_decay_5y`, `2016–2026`; left to finish naturally) |
+| Exp 08a/08b — `HAR+CQR` Null Decomposition, Leave-One-Group-Out Ablation & 21y Walk-Forward | **Drafted pre-closure — NOT executed** | Paused at 30 Dec 2026 closure; queued in [FUTURE_WORK_AND_RESEARCH_ROADMAP.md](FUTURE_WORK_AND_RESEARCH_ROADMAP.md) |
 
 ---
 
@@ -218,9 +250,10 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 - **Global `GPUS_ALL_REGIONS = 0`** → no GPUs currently usable despite regional `NVIDIA_V100_GPUS = 1` entries; requires Console quota increase (`https://console.cloud.google.com/iam-admin/quotas?project=nidal-dev-66b40`).
 - **Per-region `SSD_TOTAL_GB = 250`** → Colab Enterprise consumes `100 GB` hidden boot SSD per active runtime (max 2 per region).
 
-## 6. Planned Next Phase (Active / Queued)
+## 6. Post-Closure Roadmap (Deliberately Paused)
 
-1. **Exp 07a (`us-east1`, Running — `6128714097107140608`):** Feature Store `v4` (`GDELT 2.0 Events`, `+1 BDay` lagged) single-factor ablation vs `v3` (`2016–2026`, `exp_decay_5y`).
-2. **Exp 08a (`us-central1`, Launching):** Strict `HAR+CQR` null decomposition (`xp_bs`/`xp_ll`/`xp_huber`/`xp_pinball`), 4 window policies, year-by-year & regime audits, and live unmatured forward briefings.
-3. **Exp 08b (`us-west1`, Launching):** Leave-one-feature-group-out causal ablation (`2015–2026`) + extended **21-year (`2006–2026`)** expanding walk-forward (`~260` `20d` non-overlapping obs).
-4. **Local Workstation Hygiene:** Confirm before removing legacy local 45-day `data/` folder (`cloud/migrate_to_gcs.ps1 -RemoveLocalAfterVerify`).
+All work remaining after the **30 December 2026** research closure — including validation/multiple-testing controls, `HAR+CQR` null decomposition (`exp08a` draft), feature-group ablations and `2006–2026` extended walk-forward (`exp08b` draft), decision-system research, and infrastructure hardening — is tracked strictly in [FUTURE_WORK_AND_RESEARCH_ROADMAP.md](FUTURE_WORK_AND_RESEARCH_ROADMAP.md).
+
+1. **In-flight job (`pop-exp07a-gdelt-ablation-01`, `6128714097107140608`, `us-east1`):** Allowed to complete naturally; not interrupted.
+2. **No new jobs started:** Automatic continuation and launches paused as of 30 December 2026.
+3. **Local workstation hygiene:** Legacy local 45-day `data/` folder remains `.gitignore`d and untouched locally (never committed to Git).
