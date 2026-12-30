@@ -63,7 +63,7 @@ def _compute_tf_daily_rollup(
 
     # Filter out non-finite returns before variance aggregation
     agg = (
-        df.group_by("date")
+        df.group_by("date", maintain_order=True)
         .agg(
             pl.col("_ret").filter(pl.col("_ret").is_finite()).pow(2).sum().sqrt().mul(1e4).alias(f"{tf_label}_rvol_bps"),
             pl.col("_rng_bps").mean().alias(f"{tf_label}_mean_rng_bps"),
@@ -101,7 +101,10 @@ def _verify_xau_tz_alignment(gcs: GCSStore, xau_source_tz: str) -> dict[str, Any
     xp = xau_pl.to_pandas().drop_duplicates("ts_utc", keep="first")
     xp["ts_utc"] = pd.to_datetime(xp["ts_utc"]).astype("datetime64[ns]")
     gp = gc_pl.to_pandas()
-    gp["ts_utc"] = pd.to_datetime(gp["timestamp"]).dt.tz_convert("UTC").dt.tz_localize(None).astype("datetime64[ns]")
+    gp_ts = pd.to_datetime(gp["timestamp"])
+    gp["ts_utc"] = (
+        gp_ts.dt.tz_convert("UTC").dt.tz_localize(None) if gp_ts.dt.tz is not None else gp_ts
+    ).astype("datetime64[ns]")
     gp = gp.sort_values("ts_utc").drop_duplicates("ts_utc", keep="first")
     xp["xr"] = np.log(xp["close"] / xp["close"].shift(1))
     gp["gr"] = np.log(gp["close"] / gp["close"].shift(1))
@@ -112,7 +115,13 @@ def _verify_xau_tz_alignment(gcs: GCSStore, xau_source_tz: str) -> dict[str, Any
     w_corr = float(m[mo.isin([12, 1, 2])]["gr"].corr(m[mo.isin([12, 1, 2])]["xr"]))
     s_corr = float(m[mo.isin([4, 5, 6, 7, 8, 9, 10]) & ~dst_mm]["gr"].corr(m[mo.isin([4, 5, 6, 7, 8, 9, 10]) & ~dst_mm]["xr"]))
     d_corr = float(m[dst_mm]["gr"].corr(m[dst_mm]["xr"]))
-    res = {"xau_source_tz": xau_source_tz, "winter_corr": round(w_corr, 4), "summer_corr": round(s_corr, 4), "dst_mismatch_corr": round(d_corr, 4), "overlap_bars": len(m)}
+    res = {
+        "xau_source_tz": xau_source_tz,
+        "winter_corr": round(w_corr, 4) if np.isfinite(w_corr) else None,
+        "summer_corr": round(s_corr, 4) if np.isfinite(s_corr) else None,
+        "dst_mismatch_corr": round(d_corr, 4) if np.isfinite(d_corr) else None,
+        "overlap_bars": len(m),
+    }
     print(f"[Phase B TZ Check] {json.dumps(res)}", flush=True)
     return res
 
@@ -126,9 +135,11 @@ def build_feature_store_v1(
     tz_check = _verify_xau_tz_alignment(gcs, xau_source_tz)
     fred_key = load_fred_key_from_secret_manager()
     daily_df, macro_meta = build_causal_daily_gold_macro_dataset(fred_api_key=fred_key)
-    if int(macro_meta.get("cot_rows", 0)) < 500 or float(daily_df["cot_mm_net_pct_oi"].std() or 0.0) < 1e-6:
+    cot_rows = int(macro_meta.get("cot_rows", 0))
+    cot_std = float(daily_df["cot_mm_net_pct_oi"].std()) if "cot_mm_net_pct_oi" in daily_df.columns else 0.0
+    if cot_rows < 500 or not np.isfinite(cot_std) or cot_std < 1e-6:
         raise RuntimeError(
-            f"CFTC COT COMEX Gold 088691 missing/constant ({macro_meta.get('cot_rows', 0)} rows); "
+            f"CFTC COT COMEX Gold 088691 missing/constant ({cot_rows} rows, std={cot_std}); "
             "refusing to build Phase B feature store without valid positioning channel."
         )
     macro_uri, _ = save_macro_dataset_to_gcs(daily_df, macro_meta, gcs, version="v2")

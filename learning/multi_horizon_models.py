@@ -164,7 +164,8 @@ class XGBMultiHead:
     """
 
     def __init__(self, horizon_scale: float = 0.015, seed: int = 42, reg_lambda: float = 10.0) -> None:
-        self.horizon_scale = max(float(horizon_scale), 1e-4)
+        hs = float(horizon_scale)
+        self.horizon_scale = max(hs, 1e-4) if np.isfinite(hs) else 0.015
         self.seed = seed
         self.reg_lambda = reg_lambda
         self.clf: Any = None
@@ -249,7 +250,8 @@ class LGBMMultiHead:
     """LightGBM calibrated 3-class + horizon-normalized Huber regressor + residual quantiles."""
 
     def __init__(self, horizon_scale: float = 0.015, seed: int = 42) -> None:
-        self.horizon_scale = max(float(horizon_scale), 1e-4)
+        hs = float(horizon_scale)
+        self.horizon_scale = max(hs, 1e-4) if np.isfinite(hs) else 0.015
         self.seed = seed
         self.clf: Any = None
         self.reg: Any = None
@@ -437,9 +439,9 @@ def train_and_predict_resmlp(
     ycv = torch.from_numpy(y_cls_val.astype(np.int64))
     yet = torch.from_numpy(y_exc_tr.astype(np.float32))
     yev = torch.from_numpy(y_exc_val.astype(np.float32))
-    st = torch.from_numpy(np.maximum(s_tr, 1e-4).astype(np.float32))
-    sv = torch.from_numpy(np.maximum(s_val, 1e-4).astype(np.float32))
-    ste = torch.from_numpy(np.maximum(s_te, 1e-4).astype(np.float32))
+    st = torch.from_numpy(np.maximum(np.nan_to_num(s_tr, nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
+    sv = torch.from_numpy(np.maximum(np.nan_to_num(s_val, nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
+    ste = torch.from_numpy(np.maximum(np.nan_to_num(s_te, nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
 
     net = CompactResMLPNet(in_dim=xt.shape[1], hidden=64, dropout=0.3).to(dev)
     init_w_norm = float(net.stem[0].weight.detach().norm().cpu().item())
@@ -469,7 +471,7 @@ def train_and_predict_resmlp(
         with torch.no_grad():
             lv, mv, qv, sgv = net(xv.to(dev), sv.to(dev))
             vloss = float(_multi_task_loss(lv, mv, qv, sgv, ycv.to(dev), yev.to(dev), sv.to(dev)).cpu().item())
-        if vloss < best_loss:
+        if np.isfinite(vloss) and vloss < best_loss:
             best_loss = vloss
             best_state = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
             wait = 0
@@ -495,7 +497,7 @@ def train_and_predict_resmlp(
 
     info = {
         "device": dev,
-        "best_val_loss": round(best_loss, 6),
+        "best_val_loss": round(best_loss, 6) if np.isfinite(best_loss) else None,
         "init_stem_norm": round(init_w_norm, 6),
         "final_stem_norm": round(final_w_norm, 6),
         "weights_changed": abs(final_w_norm - init_w_norm) > 1e-6,
@@ -558,9 +560,18 @@ def train_and_predict_tcn(
     ycv = torch.from_numpy(y_cls_val[vp_va].astype(np.int64))
     yet = torch.from_numpy(y_exc_tr[vp_tr].astype(np.float32))
     yev = torch.from_numpy(y_exc_val[vp_va].astype(np.float32))
-    st = torch.from_numpy(np.maximum(s_tr[vp_tr], 1e-4).astype(np.float32))
-    sv = torch.from_numpy(np.maximum(s_val[vp_va], 1e-4).astype(np.float32))
-    ste = torch.from_numpy(np.maximum(s_te[vp_te], 1e-4).astype(np.float32))
+    st = torch.from_numpy(np.maximum(np.nan_to_num(s_tr[vp_tr], nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
+    sv = torch.from_numpy(np.maximum(np.nan_to_num(s_val[vp_va], nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
+    ste = torch.from_numpy(np.maximum(np.nan_to_num(s_te[vp_te], nan=1e-2, posinf=1e-2, neginf=1e-4), 1e-4).astype(np.float32))
+
+    if xt.shape[0] == 0 or xv.shape[0] == 0:
+        empty = MultiHorizonOutput(
+            probs_3=np.empty((0, 3), dtype=float),
+            pred_ret_excess=np.empty((0,), dtype=float),
+            quantiles_excess=np.empty((0, 5), dtype=float),
+            pred_vol=np.empty((0,), dtype=float),
+        )
+        return empty, empty, vp_va, vp_te, {"device": dev, "seq_len": seq_len, "best_val_loss": None, "weights_changed": False}
 
     net = CompactCausalTCNNet(in_channels=X_all.shape[1], hidden=32, dropout=0.25).to(dev)
     init_norm = float(net.blocks[0].conv.weight.detach().norm().cpu().item())
@@ -590,7 +601,7 @@ def train_and_predict_tcn(
         with torch.no_grad():
             lv, mv, qv, sgv = net(xv.to(dev), sv.to(dev))
             vloss = float(_multi_task_loss(lv, mv, qv, sgv, ycv.to(dev), yev.to(dev), sv.to(dev)).cpu().item())
-        if vloss < best_loss:
+        if np.isfinite(vloss) and vloss < best_loss:
             best_loss = vloss
             best_state = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
             wait = 0
@@ -604,6 +615,13 @@ def train_and_predict_tcn(
     net.eval()
 
     def _infer(xx: torch.Tensor, ss: torch.Tensor) -> MultiHorizonOutput:
+        if xx.shape[0] == 0:
+            return MultiHorizonOutput(
+                probs_3=np.empty((0, 3), dtype=float),
+                pred_ret_excess=np.empty((0,), dtype=float),
+                quantiles_excess=np.empty((0, 5), dtype=float),
+                pred_vol=np.empty((0,), dtype=float),
+            )
         outs_p, outs_m, outs_q, outs_s = [], [], [], []
         with torch.no_grad():
             for start in range(0, xx.shape[0], 256):
@@ -622,7 +640,7 @@ def train_and_predict_tcn(
     info = {
         "device": dev,
         "seq_len": seq_len,
-        "best_val_loss": round(best_loss, 6),
+        "best_val_loss": round(best_loss, 6) if np.isfinite(best_loss) else None,
         "init_conv0_norm": round(init_norm, 6),
         "final_conv0_norm": round(final_norm, 6),
         "weights_changed": abs(final_norm - init_norm) > 1e-6,

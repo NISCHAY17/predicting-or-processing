@@ -129,7 +129,8 @@ def _newey_west_tstat(x: np.ndarray, y: np.ndarray, max_lag: int | None = None) 
         G = (x[ell:] * resid[ell:, None]).T @ (x[:-ell] * resid[:-ell, None])
         S += w * (G + G.T)
     cov = bread @ S @ bread
-    se = float(math.sqrt(max(float(cov[-1, -1]), 1e-18)))
+    diag_v = float(cov[-1, -1])
+    se = float(math.sqrt(diag_v)) if (math.isfinite(diag_v) and diag_v > 1e-18) else 1e-9
     t_val = float(beta[-1] / se) if se > 0 else 0.0
     p_val = float(2.0 * (1.0 - stats.t.cdf(abs(t_val), df=max(n - k, 1))))
     return {"coef": round(float(beta[-1]), 6), "nw_se": round(se, 6), "nw_t": round(t_val, 4), "p_two": round(p_val, 6), "lag": lag}
@@ -172,9 +173,12 @@ def run_collective_intel_experiment(
                 rets_yr[agent] = np.full(len(step_idx), np.nan)
                 continue
             X_tr = tr_sub[cols].to_numpy(dtype=float)
-            med = np.nanmedian(X_tr, axis=0)
-            med = np.where(np.isnan(med), 0.0, med)
-            X_tr_i = np.where(np.isnan(X_tr), med, X_tr)
+            X_tr_clean = np.where(np.isfinite(X_tr), X_tr, np.nan)
+            med = np.zeros(X_tr_clean.shape[1], dtype=float)
+            has_v = ~np.all(np.isnan(X_tr_clean), axis=0)
+            if np.any(has_v):
+                med[has_v] = np.nanmedian(X_tr_clean[:, has_v], axis=0)
+            X_tr_i = np.where(np.isnan(X_tr_clean), med, X_tr_clean)
             y_tr_u = tr_sub[target_up].to_numpy(dtype=int)
             y_tr_r = tr_sub[target_ret].to_numpy(dtype=float)
 
@@ -185,7 +189,7 @@ def run_collective_intel_experiment(
 
             X_te = work.iloc[step_idx][cols].to_numpy(dtype=float)
             avail = np.mean(np.isfinite(X_te), axis=1) >= 0.5
-            X_te_i = np.where(np.isnan(X_te), med, X_te)
+            X_te_i = np.where(np.isfinite(X_te), X_te, med)
             p_out = clf.predict_proba(X_te_i)[:, 1]
             r_out = reg.predict(X_te_i)
             p_out[~avail] = np.nan
@@ -220,6 +224,18 @@ def run_collective_intel_experiment(
 
     panel = pd.DataFrame(oos_records)
     # Require common coverage K == 5 (anti-composition bias!)
+    if panel.empty or "k_active" not in panel.columns:
+        return {
+            "horizon_days": horizon_days,
+            "n_common_5agent_steps": 0,
+            "agent_brier_common_window": {},
+            "strongest_individual_agent": agent_names[0],
+            "consensus_brier_common_window": None,
+            "effective_independent_agents_k_eff": 0.0,
+            "signal_deviation_corr": {},
+            "newey_west_tests": {},
+            "panel_df": panel,
+        }
     full5 = panel[panel["k_active"] == 5].dropna(subset=["jsd_no_fv", "rvol_10d_bps", "rvol_30d_bps"]).copy()
 
     # Individual agent Brier scores on common 5-agent window

@@ -28,7 +28,11 @@ QUANTILES = (0.10, 0.25, 0.50, 0.75, 0.90)
 def multiclass_brier(probs_3: np.ndarray, y_cls: int) -> float:
     """3-class Brier score: sum_c (p_c - 1[c==y])^2."""
     p = np.clip(np.asarray(probs_3, dtype=float), 0.0, 1.0)
-    p = p / max(float(p.sum()), 1e-12)
+    p_sum = float(p.sum())
+    if not math.isfinite(p_sum) or p_sum <= 1e-12:
+        p = np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], dtype=float)
+    else:
+        p = p / p_sum
     target = np.zeros(3, dtype=float)
     target[int(y_cls)] = 1.0
     return float(np.sum((p - target) ** 2))
@@ -37,8 +41,13 @@ def multiclass_brier(probs_3: np.ndarray, y_cls: int) -> float:
 def multiclass_log_loss(probs_3: np.ndarray, y_cls: int, eps: float = 1e-6) -> float:
     """3-class cross-entropy loss."""
     p = np.clip(np.asarray(probs_3, dtype=float), eps, 1.0 - eps)
-    p = p / max(float(p.sum()), 1e-12)
-    return float(-math.log(max(float(p[int(y_cls)]), eps)))
+    p_sum = float(p.sum())
+    if not math.isfinite(p_sum) or p_sum <= 1e-12:
+        p = np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], dtype=float)
+    else:
+        p = p / p_sum
+    pv = float(p[int(y_cls)])
+    return float(-math.log(pv if (math.isfinite(pv) and pv > eps) else eps))
 
 
 def vol_norm_huber(pred_z: float, actual_z: float, delta: float = 1.5) -> float:
@@ -128,7 +137,8 @@ class HorizonLedgerV2:
         cost_bps_one_way: float = 1.0,
     ) -> float:
         """Score one strictly matured non-overlapping observation."""
-        sig = max(float(ex_ante_sigma), 1e-4)
+        raw_sig = float(ex_ante_sigma)
+        sig = max(raw_sig, 1e-4) if math.isfinite(raw_sig) else 1e-2
         z_act = float(actual_ret_excess) / sig
         z_m = float(model_ret_excess) / sig
         z_b = float(bench_ret_excess) / sig

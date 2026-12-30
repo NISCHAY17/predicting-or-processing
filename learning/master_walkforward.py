@@ -89,7 +89,7 @@ def _prepare_horizon_frame(df: pd.DataFrame, h: int) -> tuple[pd.DataFrame, list
         index=work.index,
         dtype=float,
     )
-    cls = cls.where(r_fwd.notna(), np.nan)
+    cls = cls.where(r_fwd.notna() & deadzone.notna(), np.nan)
 
     work["_mu_trail_h"] = mu_trail_h
     work["_sig_h"] = sig_h
@@ -120,7 +120,7 @@ def _run_20y_comparison_horizon(
 ) -> dict[str, Any]:
     """Run expanding vs rolling 20y walk-forward for horizon h in {1, 5, 20}."""
     work, feat_cols = _prepare_horizon_frame(df, h)
-    valid = work.dropna(subset=["_r_exc_h", "_y_cls_h", "rvol_10d_bps"]).reset_index(drop=True)
+    valid = work.dropna(subset=["_r_exc_h", "_y_cls_h", "_sig_h", "rvol_10d_bps"]).reset_index(drop=True)
     years = sorted(int(y) for y in valid["year"].unique())
     h_label = f"{h}d"
     eval_years = [y for y in years if y >= 2024]  # True 20-year training window (2004-2023 -> 2024, etc.)
@@ -174,7 +174,8 @@ def _run_20y_comparison_horizon(
             s_fit = valid.iloc[fit_idx]["_sig_h"].to_numpy(dtype=float)
             s_val = valid.iloc[val_idx]["_sig_h"].to_numpy(dtype=float)
             s_te = valid.iloc[step_te]["_sig_h"].to_numpy(dtype=float)
-            h_scale = float(np.median(s_fit))
+            h_med = float(np.nanmedian(s_fit)) if np.any(np.isfinite(s_fit)) else 1e-2
+            h_scale = max(h_med, 1e-4) if np.isfinite(h_med) else 1e-2
 
             # Nulls
             drift_null = HistoricalDriftNull().fit(np.concatenate([yc_fit, yc_val]), np.concatenate([ye_fit, ye_val]))
