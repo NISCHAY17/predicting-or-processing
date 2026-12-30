@@ -1,0 +1,146 @@
+"""Frozen zero-shot probabilistic benchmark using Amazon Chronos-3 Tiny.
+
+Model ID: `amazon/chronos-3-tiny` (25M parameters, supports up to 32,768 context steps
+and 103 quantile levels from 0.001 to 0.999). Never fine-tuned here — serves strictly
+as a frozen foundation-model benchmark against which adaptive learners are compared.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from learning.baselines import ForecastOutput
+
+CHRONOS3_MODEL_ID = "amazon/chronos-3-tiny"
+DEFAULT_QUANTILE_LEVELS = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+
+
+def _prob_positive_from_quantiles(
+    q_levels: list[float],
+    q_values: list[float],
+) -> float:
+    """Estimate P(cumulative_return > 0) by piecewise-linear CDF interpolation."""
+    pairs = sorted(zip(q_values, q_levels, strict=True), key=lambda t: t[0])
+    vals = np.array([p[0] for p in pairs], dtype=float)
+    probs = np.array([p[1] for p in pairs], dtype=float)
+
+    if 0.0 <= vals[0]:
+        return float(np.clip(1.0 - probs[0], 0.01, 0.99))
+    if 0.0 >= vals[-1]:
+        return float(np.clip(1.0 - probs[-1], 0.01, 0.99))
+    cdf_at_zero = float(np.interp(0.0, vals, probs))
+    return float(np.clip(1.0 - cdf_at_zero, 0.01, 0.99))
+
+
+class Chronos3TinyBenchmark:
+    """Frozen zero-shot Chronos-3 Tiny wrapper operating on 1-minute return series."""
+
+    def __init__(
+        self,
+        model_id: str = CHRONOS3_MODEL_ID,
+        context_length: int = 512,
+        quantile_levels: list[float] | None = None,
+        device_map: str | None = None,
+        version: str = "frozen-3-tiny",
+    ) -> None:
+        self.name = "chronos3_tiny_frozen"
+        self.version = version
+        self.model_id = model_id
+        self.context_length = context_length
+        self.quantile_levels = quantile_levels or DEFAULT_QUANTILE_LEVELS
+        self.device_map = device_map
+        self.param_config: dict[str, Any] = {
+            "model_id": model_id,
+            "context_length": context_length,
+            "quantile_levels": self.quantile_levels,
+            "frozen": True,
+        }
+        self._pipeline: Any = None
+
+    def load(self) -> None:
+        """Load Chronos-3 Tiny from Hugging Face on the cloud runtime."""
+        try:
+            import torch
+            from chronos import Chronos3Pipeline
+        except ImportError as exc:
+            raise ImportError(
+                "chronos-forecasting>=3.0 and torch are required on the cloud runtime. "
+                "Install with: pip install 'chronos-forecasting>=3.0' torch pandas pyarrow"
+            ) from exc
+
+        device = self.device_map or ("cuda" if torch.cuda.is_available() else "cpu")
+        self._pipeline = Chronos3Pipeline.from_pretrained(self.model_id, device_map=device)
+
+    def predict_from_return_context(
+        self,
+        timestamps: list[Any],
+        raw_log_returns: np.ndarray,
+        horizon_bars: int,
+    ) -> ForecastOutput:
+        """Predict cumulative horizon log return distribution from causal return context.
+
+        Uses cumulative-summed log price index (`cumsum(raw_log_return_1m)`) ending at `t`
+        so the forecast at `t + horizon_bars` minus index at `t` is the exact roll-free
+        cumulative return distribution (avoiding contract-roll level jumps).
+        """
+        if self._pipeline is None:
+            self.load()
+
+        ctx_len = min(self.context_length, len(raw_log_returns))
+        rets = np.asarray(raw_log_returns[-ctx_len:], dtype=float)
+        ts = timestamps[-ctx_len:]
+
+        # Roll-free synthetic log-price trajectory ending at 0.0 at bar t
+        cum_idx = np.cumsum(np.nan_to_num(rets, nan=0.0))
+        cum_idx = cum_idx - cum_idx[-1]
+
+        context_df = pd.DataFrame(
+            {
+                "id": ["gc_1m"] * ctx_len,
+                "timestamp": pd.to_datetime(ts, utc=True),
+                "target": cum_idx,
+            }
+        )
+
+        pred_df = self._pipeline.predict_df(
+            context_df=context_df,
+            prediction_length=horizon_bars,
+            quantile_levels=self.quantile_levels,
+            id_column="id",
+            timestamp_column="timestamp",
+            target="target",
+        )
+
+        # Final horizon step gives cumulative return from t to t + horizon_bars
+        last_row = pred_df.iloc[-1]
+        q_vals: list[float] = []
+        q_out: dict[str, float] = {}
+        for q in self.quantile_levels:
+            col = str(q)
+            if col in pred_df.columns:
+                val = float(last_row[col])
+            elif f"q{q}" in pred_df.columns:
+                val = float(last_row[f"q{q}"])
+            else:
+                raise KeyError(
+                    f"Expected quantile column '{col}' in Chronos-3 output columns: "
+                    f"{list(pred_df.columns)}"
+                )
+            q_vals.append(val)
+            if q in (0.1, 0.5, 0.9):
+                q_out[str(q)] = val
+
+        median_ret = q_out.get("0.5", float(np.median(q_vals)))
+        prob_up = _prob_positive_from_quantiles(self.quantile_levels, q_vals)
+
+        return ForecastOutput(
+            prob_up=prob_up,
+            pred_return=median_ret,
+            quantiles=q_out,
+            model_name=self.name,
+            model_version=self.version,
+            param_config=self.param_config,
+        )

@@ -5,11 +5,14 @@ Foundational quantitative AI research infrastructure for **PREDICTING or Process
 ## Research Preview (GitHub-Hosted Artifacts)
 
 - **Initial Research Report:** [reports/gc_initial_research_report.md](reports/gc_initial_research_report.md)
+- **Adaptive Learning Report (Cloud-Only):** [reports/adaptive_learning_report.md](reports/adaptive_learning_report.md)
 - **Machine-Readable Summary:** [reports/gc_foundation_summary.json](reports/gc_foundation_summary.json)
 - **Experiment Ledger:** [experiments/registry.jsonl](experiments/registry.jsonl) and [experiments/runs/](experiments/runs/)
-- **Google Colab Notebook:** [notebooks/gc_foundation_colab.ipynb](notebooks/gc_foundation_colab.ipynb)
+- **Dataset Manifest (GCS Migration):** [datasets/manifests/gc_20261113_20261228_manifest.json](datasets/manifests/gc_20261113_20261228_manifest.json)
+- **Cloud-Only Colab Notebooks:** [notebooks/colab/adaptive_learning.ipynb](notebooks/colab/adaptive_learning.ipynb) and [notebooks/gc_foundation_colab.ipynb](notebooks/gc_foundation_colab.ipynb)
+- **Cloud Execution & Migration Scripts:** [cloud/migrate_to_gcs.ps1](cloud/migrate_to_gcs.ps1), [cloud/run_gcp_vertex_job.ps1](cloud/run_gcp_vertex_job.ps1), and [cloud/Dockerfile](cloud/Dockerfile)
 
-> Raw market data (`data/raw/`, `data/processed/`, `*.parquet`, `*.dbn*`) and `.env` secrets are excluded from git via `.gitignore`.
+> **Cloud-Only Execution Policy:** All data processing, training, backtesting, and optimization MUST execute on cloud runtimes (Google Colab / Google Cloud) reading directly from Google Cloud Storage (`gs://BUCKET/...`). Raw market data (`data/raw/`, `data/processed/`, `*.parquet`, `*.dbn*`) and `.env` secrets are excluded from git via `.gitignore`.
 
 ## Local Setup
 

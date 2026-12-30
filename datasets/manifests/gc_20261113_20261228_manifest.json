@@ -1,0 +1,36 @@
+{
+  "manifest_id": "gc_20261113_20261228_v1",
+  "dataset": "GLBX.MDP3",
+  "schema": "ohlcv-1m",
+  "symbol": "GC.FUT",
+  "window_start_utc": "2026-11-13T05:15:00Z",
+  "window_end_utc": "2026-12-28T05:14:00Z",
+  "source_cost_usd": 0.526559948921,
+  "migration_status": "PENDING_GCLOUD_REAUTH",
+  "files": [
+    {
+      "local_relative_path": "data/raw/gc_fut_ohlcv1m_20261113_20261228.dbn.zst",
+      "gcs_relative_path": "datasets/raw/gc_fut_ohlcv1m_20261113_20261228.dbn.zst",
+      "size_bytes": 2087076,
+      "sha256": "4EFB4A8CD3DA0F44DCF055BD83C89F1C9A6C47671E6C0B06133A04C08AE4CEA6"
+    },
+    {
+      "local_relative_path": "data/raw/gc_fut_raw_1m.parquet",
+      "gcs_relative_path": "datasets/raw/gc_fut_raw_1m.parquet",
+      "size_bytes": 1761064,
+      "sha256": "A80756D88EF83F01D9F2179543E160350A00654E81CA1608B0D632AD763658E9"
+    },
+    {
+      "local_relative_path": "data/processed/gc_1m_continuous.parquet",
+      "gcs_relative_path": "datasets/processed/gc_1m_continuous.parquet",
+      "size_bytes": 854089,
+      "sha256": "32E9A413B0E0702870D981ACA22FAB0C23F3B6891B6FCC06DF1D3653678156A5"
+    },
+    {
+      "local_relative_path": "data/processed/gc_1m_features.parquet",
+      "gcs_relative_path": "datasets/processed/gc_1m_features.parquet",
+      "size_bytes": 4578453,
+      "sha256": "ABF68376B12A7B8E9ED9AEC9FEA199FBDAC41CF335663A10F0F3496207F9EAC0"
+    }
+  ]
+}
