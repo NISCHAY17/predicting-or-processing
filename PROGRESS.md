@@ -18,7 +18,10 @@
 | Outcome-driven learning engine (`15m` & `60m`) | Complete & Executed | Job `8430914149420105728` (`JOB_STATE_SUCCEEDED`), `reports/adaptive_learning_report.md` |
 | 2001–2026 aging curriculum & game engine (`1d`) | Complete & Executed | Job `7273066832720822272` (`JOB_STATE_SUCCEEDED`), `reports/aging_2001_2026_report.md` |
 | Redundant 2000–2026 multi-source data warehouse | Complete | Total Databento spend **`$1.5059`** (see Section 2) |
-| Multi-timeframe (`1m`/`5m`/`15m`/`30m`/`1h`/`1d` + Macro) aging training | **Not Started** | Ready to design & launch upon user go-ahead |
+| Multi-timeframe (`1m`/`5m`/`15m`/`30m`/`1h`/`4h`/`1d` + Macro + COT + Calendar) feature store (`v1`) | Complete & Verified | `datasets/feature_store/v1/` (`SHA-256: 3736c8b0...41ab23`, `cot_rows=5,164`, `Europe/Athens→UTC`) |
+| Phase A Cross-Source Audit (`XAU_1h` vs `GC.v.0 1h`) | Complete & Verified | Job `6555164904620294144`, `reports/reconciliation_xau_vs_gcv0.md` |
+| Audit 3 Cloud Verification Suite (9 checks) | **Passed (100%)** | `reports/audit3_verification.json` (`AUDIT_3_PASSED`) |
+| Exp 04 — 20y Walk-Forward (`1d`/`5d`/`20d`), Discovery (DSR+BY-FDR), & Phase E Collective Intelligence | Complete & Executed | Job `2532324537471598592` (`JOB_STATE_SUCCEEDED`), `reports/gold_self_evolving_market_research.md` |
 
 ---
 
@@ -98,13 +101,42 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
   2. **Consistent macro drivers discovered autonomously:** Without hard-coding rules, evolutionary genomes repeatedly selected **`gvz_vix_ratio`** (gold fear vs equity fear, dominant `2010–2024`), **`fred_real_yield_10y`** (10Y TIPS real yield, dominant across 11 annual folds including `2020–2026`), and **`rvol_10d_bps` / `rvol_30d_bps` / `atr_14_bps`** (volatility regime).
   3. **Regime-dependent ML edge:** `xgb_aging_replay` beat `climatology_null` Brier in **8/25** years (`2003`, `2007`, `2012`, `2013`, `2019`, `2020`, `2021`, `2024`) — supporting conditional/regime-gated modeling rather than always-on directional betting.
 
+### Experiment 04 — Phase A–F Master 20-Year Longitudinal Programme (`1d`, `5d`, `20d`)
+- **Date:** `2026-12-30` | **Commit:** `f4fc76d` | **Successful Job:** `2532324537471598592` (`pop-master-research-run-07`, `8m34s`, `JOB_STATE_SUCCEEDED`, `cpu`) | **Run Tag:** `20261230T162849Z`
+- **Reports & Artifacts:** [gold_self_evolving_market_research.md](reports/gold_self_evolving_market_research.md), [gold_self_evolving_20261230T162849Z.json](reports/gold_self_evolving_20261230T162849Z.json), `gs://pop-research-nidal-dev-66b40/models/checkpoints/master_20261230T162849Z/xgb_{1d,5d,20d}_2026.ubj`, `gs://pop-research-nidal-dev-66b40/collective/20261230T162849Z/disagreement/panel_5d.parquet`.
+- **Feature Store (`v1`):** `gs://pop-research-nidal-dev-66b40/datasets/feature_store/v1/daily_mtf_macro_fused.parquet` (`6,608` rows, `146` cols, `2000-08-30` – `2026-12-29`, `SHA-256: 3736c8b05faf449e833fa446f47b231f4e36e03a338297eb0bed67a8bd41ab23`, `schema_sha256: 1a6d486f...c7fcc5`). Includes 6 lagged `+1 bday` Kaggle intraday rollups (`m1`..`h4`, `5,582` daily rows each), remediated PIT FRED/Yahoo `v2` (`cot_rows=5,164`, `gvz_rows=4,672`, `fred_hy_oas=776` free rolling window, `gdelt_rows=0` due to HTTP `429`), and ALFRED CPI/NFP/PCE release calendar (`342` / `330` / `335` dates).
+- **Phase A Key Discovery (`6555164904620294144`):** Kaggle `XAUUSD` timestamps are broker server time **`Europe/Athens` (EET/EEST)**, NOT UTC. Converting `Europe/Athens -> UTC` snapped `90,691` overlap-bar correlations to `winter=0.9014`, `summer=0.9016`, `dst_mismatch=0.9090`.
+- **Failed Engineering Iterations Preserved:**
+  - `6111560341324300288` (run-01): `HorizonLabel` missing `1d`/`5d`/`20d` (`815e909`).
+  - `4402444282737197056` (run-02): Polars `nonexistent` → `non_existent` kwarg (`1fd4a00`).
+  - `1407550530535817216` (run-03): Missing `import numpy as np` in `build_mtf_store.py` (fixed in `4191319` along with TCN impute tuple `_, X_all_imp` and briefing row alignment).
+  - `1829762995601801216` (run-04): Passed Audit 3 & Phase B, crashed in `XGBMultiHead` `reg:pseudohubererror` (`base_score` NaN/Inf on tiny raw returns) and surfaced silent `cot_rows=0` (`9d9efeb`).
+  - `3860886427545894912` (run-05): Passed Audit 3 (including new `tabular_multihead_smoke`), gated out `cot_rows=0` (`skipped_null=1073` Socrata schema mismatch); fixed via dynamic `_resolve_cot_keys` (`a61f942`).
+  - `1185748248887820288` (run-06): Transient GCP `Quota 'SSD_TOTAL_GB' exceeded (250 GB)` during Run 05 tenant teardown (`0` user runtimes/disks). Meanwhile, parallel Deep Code Bug Auditor caught P0 `NaN h_scale` cascade (rows 10–19 `sig1=NaN`), P1/P2 finite/tz/empty-panel guards (`f4fc76d`).
+- **Audit 3 (`AUDIT_3_PASSED`, `16:28:08Z`):** All 9 cloud checks passed (`disjoint_agents`, `game_engine_v2_null_identity`, `rollback_no_ping_pong`, `block_bootstrap_valid` `null_p_val=0.7705`, `resmlp_weight_change` `4.600177→4.608288`, `tcn_strict_causality` `future_perturb_diff=0.0`, `jensen_price_scenarios`, `tabular_multihead_smoke`, `gcs_roundtrip_sha256`).
+- **20-Year Expanding vs Rolling Window Results (Non-Overlapping `2024–2026`, Game Engine v2 strictly proper XP):**
+
+| Horizon (`n_eff`) | Best Model | Cum XP | Brier Skill | LogLoss Skill | Huber Skill | Pinball Skill | Expanding Best (XP) |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`1d`** (`752`) | `rolling_20y__xgboost_cal` | **`+437.60`** | `+0.002496` | `+0.002203` | `+0.005854` | `+0.017767` | `xgboost_cal` (`+403.32`) |
+| **`5d`** (`151`) | `rolling_20y__lightgbm` | **`+289.65`** | `+0.017989` | `+0.016313` | `+0.029847` | `+0.014710` | `xgboost_cal` (`+188.95`) |
+| **`20d`** (`38`) | `rolling_20y__xgboost_cal` | **`+359.92`** | `+0.057391` | `+0.043229` | `+0.172970` | `+0.070183` | `lightgbm` (`+173.41`) |
+
+  *Neural verification:* **`36/36`** PyTorch runs (`12/12` per horizon) verified genuinely updated parameters. `rolling_20y__resmlp_cal` achieved `+52.95` XP on `5d` (BSS `+0.008634`); `rolling_20y__causal_tcn_cal` improved Brier/LL/Pinball on `20d` (`+0.030243` / `+0.028362` / `+0.051251`, `-22.66` XP due to Huber `-0.144724`), while tabular GBDTs led overall. `linear_multihead` underperformed severely across all horizons.
+- **Discovery Negative Result (`DSR >= 0.95` & `BY-FDR q <= 0.05`):** **`0 / 1,800`** total trials (`600` per horizon) survived multiple-testing correction.
+- **Phase E Collective Intelligence (`5d`, `n = 964` common 5-agent non-overlapping steps):**
+  - Effective independent agents **`K_eff = 4.106` / `5.0`** (disjoint feature spaces).
+  - **Consensus Brier `0.248383`** beat EVERY individual agent (`agent_fear_vol=0.248719`, `agent_momentum=0.249231`, `agent_mean_reversion=0.249699`, `agent_macro_rates=0.255737`, `agent_cot_positioning=0.255875`).
+  - Anti-circularity Newey–West HAC (`jsd_no_fv`, `lag=6`): to `log(|fut_move|)` `coef=+0.0165, t=+0.3632, p=0.7165` (null — no volatility information beyond trailing `rvol`); to `best_agent_brier` `coef=-0.0085, t=-1.7773, p=0.0758` (marginal negative slope).
+- **Important Caveat:** `2024–2026` was a strong secular gold bull market, and `20d` has only `n_eff = 38` non-overlapping observations. Statistical significance tests across longer rolling windows (`2015–2026`) and `V100` vs CPU benchmarking remain next steps before promoting any champion.
+
 ---
 
 ## 4. Open Limitations & Risks (For Paper Discussion)
 
-1. **Spot vs Futures Basis:** Kaggle `2004–2026` intraday data is OTC spot `XAUUSD` (tick/broker volume, no contract rollovers), whereas Databento `GC.v.0` `1h` (`2010–2026`) is exchange-traded COMEX futures. Cross-source basis/timestamp reconciliation is required before fusing them.
-2. **Macro & News Vintage Fidelity:** FRED series are lagged `+1` trading day, not historical ALFRED point-in-time vintages (minor revision bias possible on revised macro prints). Historical high-impact news calendar timestamps (FOMC/CPI/NFP) and multi-year GDELT/sentiment archives are not yet ingested.
-3. **Drift vs Excess Return Target:** Directional binary targets on raw Gold returns confound drift with tactical alpha; future experiments should test **drift-adjusted / excess-return targets** and **probability calibration around trailing climatology**.
+1. **Spot vs Futures Basis:** Kaggle `2004–2026` intraday data is OTC spot `XAUUSD` (`Europe/Athens` broker server time converted to UTC), whereas Databento `GC.v.0` `1h` (`2010–2026`) is exchange-traded COMEX futures (78 rollovers, basis rising from `~$1` ZIRP to `+$14.73/oz` in 2025). Source channels are kept strictly separate.
+2. **Macro & News Vintage Fidelity:** FRED series in `v2` use conservative per-series publication lags (`bday+1/2`, `DTWEXBGS` `+7d`, `FEDFUNDS` next-month `+3 bday`) and CFTC `088691` uses `+7d`, not historical ALFRED point-in-time vintages (`CPIAUCSL`, `PCEPI`, `PAYEMS` vintages + FOMC timestamps + GDELT 2.0 GKG BigQuery remain next steps). Legal traps documented: `ProsusAI/finbert` and `FNSPID` are non-commercial (`CC BY-NC`), and FRED ToS restricts commercial ML training.
+3. **Sample Size & Bull-Market Regime (`2024–2026`):** `20d` horizon only has `n_eff = 38` non-overlapping observations, and `2024–2026` was a strong gold bull market; longer rolling windows (`2015–2026`) and block-bootstrap significance tests are required before claiming durable edge.
 4. **Multiple Testing & Backtest Overfitting:** Evolutionary search and repeated annual hyperparameter updates must be audited with Deflated Sharpe Ratio / White's Reality Check / strict final holdout separation before claiming any discovery.
 5. **Local Workstation Hygiene:** Original 45-day `data/` copies remain locally until explicitly removed after confirming GCS hashes (`migrate_to_gcs.ps1 -RemoveLocalAfterVerify`).
 
@@ -112,8 +144,7 @@ Read-only cloud check (`3954336119813832704`, `reports/databento_cost_estimate.j
 
 ## 5. Planned Next Phase (Not Yet Started)
 
-1. **Cross-Source Data Audit:** Reconcile Kaggle `XAU_1h_data.parquet` vs Databento `gc_v0_1h_2010_2026.parquet` (price basis, timezone offset, missing hours, spike detection).
-2. **Multi-Timeframe Causal Feature Store (`2004–2026`):** Align `1m`, `5m`, `15m`, `30m`, `1h`, and `4h` technical indicators (`RSI`, session `VWAP`, `ATR`, realized vol, volume z-score) with `FRED` fear/real-yield, `CFTC COT`, and cross-asset daily context — persisted to GCS.
-3. **Drift-Adjusted Aging & Game-Engine v2:** Train small fast learners (`XGBoost`, calibrated `LightGBM`/linear, compact `PyTorch` MLP/TCN) and `DEAP` strategy evolution on **excess return / regime-gated abstention** rather than raw direction, testing whether tactical alpha genuinely survives out-of-sample across 2005–2026.
-4. **High-Impact News / Event Layer:** Integrate timestamped macro release calendar (FOMC/CPI/NFP) and multi-year news/sentiment history where verifiable point-in-time timestamps exist.
-5. **Collective Intelligence Engine:** Run independent specialized agents (momentum, mean-reversion, macro/real-yield, fear/volatility, COT positioning) and measure whether agent disagreement predicts realized volatility and forecast error.
+1. **Multi-Decade Window Sensitivity & Significance:** Run `10y` and `15y` rolling vs expanding walk-forward across `2015–2026` with paired block-bootstrap and Clark–West tests (testing whether rolling GBDT edge persists outside the `2024–2026` bull market).
+2. **Phase D Expansion (Macro Vintages & News):** Add ALFRED point-in-time vintage series (`CPIAUCSL`, `PCEPI`, `PAYEMS`), historical FOMC decision timestamps, and GDELT 2.0 GKG BigQuery (`gdelt-bq.gdeltv2.gkg_partitioned`, strictly `_PARTITIONTIME`-filtered). Note licensing traps (`ProsusAI/finbert` and `FNSPID` are non-commercial `CC BY-NC`; FRED ToS restricts commercial ML).
+3. **Pretrained & GPU Benchmarks:** Benchmark daily-horizon `Chronos-3 Tiny` / `TTM-R2` / `PatchTST` and compare `NVIDIA_V100_GPUS=1` vs `e2-standard-4` CPU.
+4. **Local Workstation Hygiene:** Confirm before removing legacy local 45-day `data/` folder (`cloud/migrate_to_gcs.ps1 -RemoveLocalAfterVerify`).
