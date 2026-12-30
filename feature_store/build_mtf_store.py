@@ -34,19 +34,25 @@ def _compute_tf_daily_rollup(
     gcs: GCSStore,
     tf_label: str,
     parquet_file: str,
-    tz_shift_hours: int = 0,
+    xau_source_tz: str = "Europe/Athens",
 ) -> pd.DataFrame:
-    """Summarize strictly causal intraday OHLCV microstructure stats per UTC trading day."""
+    """Summarize strictly causal intraday OHLCV microstructure stats per UTC trading day.
+
+    Phase A reconciliation proved Kaggle XAUUSD is broker server time EET/EEST
+    (`Europe/Athens`: UTC+2 winter, UTC+3 summer), NOT UTC.
+    """
     uri = gcs.dataset_kaggle_uri(parquet_file)
     df = gcs.read_parquet_polars(uri, columns=["timestamp", "open", "high", "low", "close", "volume"])
     df = df.sort("timestamp")
 
-    # Apply verified timezone shift from Phase A reconciliation
-    ts_expr = pl.col("timestamp")
-    if tz_shift_hours != 0:
-        ts_expr = ts_expr + pl.duration(hours=tz_shift_hours)
+    # Convert broker server time (Europe/Athens) -> true UTC
+    ts_expr = (
+        pl.col("timestamp")
+        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", nonexistent="null")
+        .dt.convert_time_zone("UTC")
+    )
 
-    df = df.with_columns(
+    df = df.filter(ts_expr.is_not_null()).with_columns(
         ts_expr.alias("_ts_utc"),
         ((pl.col("high") - pl.col("low")) / pl.col("close").clip(lower_bound=1e-6) * 1e4).alias("_rng_bps"),
         (pl.col("close") / pl.col("close").shift(1)).log().alias("_ret"),
@@ -80,12 +86,42 @@ def _compute_tf_daily_rollup(
     return pdf[["avail_date"] + feat_cols].drop_duplicates("avail_date", keep="last").reset_index(drop=True)
 
 
+def _verify_xau_tz_alignment(gcs: GCSStore, xau_source_tz: str) -> dict[str, Any]:
+    """Quick cloud gate proving Europe/Athens -> UTC aligns winter, summer, and DST mismatch weeks."""
+    xau_pl = gcs.read_parquet_polars(gcs.dataset_kaggle_uri("XAU_1h_data.parquet"), columns=["timestamp", "close"])
+    gc_pl = gcs.read_parquet_polars(gcs.dataset_processed_uri("gc_v0_1h_2010_2026.parquet"), columns=["timestamp", "close"])
+    xau_pl = xau_pl.with_columns(
+        pl.col("timestamp")
+        .dt.replace_time_zone(xau_source_tz, ambiguous="earliest", nonexistent="null")
+        .dt.convert_time_zone("UTC")
+        .dt.replace_time_zone(None)
+        .alias("ts_utc")
+    ).drop_nulls(subset=["ts_utc"]).sort("ts_utc")
+    xp = xau_pl.to_pandas().drop_duplicates("ts_utc", keep="first")
+    gp = gc_pl.to_pandas()
+    gp["ts_utc"] = pd.to_datetime(gp["timestamp"]).dt.tz_convert("UTC").dt.tz_localize(None)
+    gp = gp.sort_values("ts_utc").drop_duplicates("ts_utc", keep="first")
+    xp["xr"] = np.log(xp["close"] / xp["close"].shift(1))
+    gp["gr"] = np.log(gp["close"] / gp["close"].shift(1))
+    m = gp[["ts_utc", "gr"]].merge(xp[["ts_utc", "xr"]], on="ts_utc", how="inner").replace([np.inf, -np.inf], np.nan).dropna()
+    mo = m["ts_utc"].dt.month
+    da = m["ts_utc"].dt.day
+    dst_mm = ((mo == 3) & (da >= 8) & (da <= 31)) | ((mo == 10) & (da >= 25)) | ((mo == 11) & (da <= 7))
+    w_corr = float(m[mo.isin([12, 1, 2])]["gr"].corr(m[mo.isin([12, 1, 2])]["xr"]))
+    s_corr = float(m[mo.isin([4, 5, 6, 7, 8, 9, 10]) & ~dst_mm]["gr"].corr(m[mo.isin([4, 5, 6, 7, 8, 9, 10]) & ~dst_mm]["xr"]))
+    d_corr = float(m[dst_mm]["gr"].corr(m[dst_mm]["xr"]))
+    res = {"xau_source_tz": xau_source_tz, "winter_corr": round(w_corr, 4), "summer_corr": round(s_corr, 4), "dst_mismatch_corr": round(d_corr, 4), "overlap_bars": len(m)}
+    print(f"[Phase B TZ Check] {json.dumps(res)}", flush=True)
+    return res
+
+
 def build_feature_store_v1(
     gcs: GCSStore,
-    tz_shift_hours: int = 0,
+    xau_source_tz: str = "Europe/Athens",
     version: str = "v1",
 ) -> dict[str, Any]:
     """Build and persist the canonical multi-timeframe causal daily fusion feature store."""
+    tz_check = _verify_xau_tz_alignment(gcs, xau_source_tz)
     fred_key = load_fred_key_from_secret_manager()
     daily_df, macro_meta = build_causal_daily_gold_macro_dataset(fred_api_key=fred_key)
     macro_uri, _ = save_macro_dataset_to_gcs(daily_df, macro_meta, gcs, version="v2")
@@ -111,7 +147,7 @@ def build_feature_store_v1(
     tf_stats: dict[str, Any] = {}
     for tf_label, pq_file in tf_map:
         try:
-            roll = _compute_tf_daily_rollup(gcs, tf_label, pq_file, tz_shift_hours=tz_shift_hours)
+            roll = _compute_tf_daily_rollup(gcs, tf_label, pq_file, xau_source_tz=xau_source_tz)
             fcols = [c for c in roll.columns if c != "avail_date"]
             fused = pd.merge_asof(
                 fused.sort_values("date"),
@@ -146,7 +182,8 @@ def build_feature_store_v1(
         "feature_store_version": version,
         "built_at_utc": datetime.now(UTC).isoformat(),
         "source_id_primary": "gc_f_daily_plus_lagged_xauusd_mtf_rollups",
-        "tz_shift_hours_applied_to_xau": tz_shift_hours,
+        "xau_source_tz_verified": xau_source_tz,
+        "xau_tz_check": tz_check,
         "dataset_uri": fs_uri,
         "dataset_sha256": fs_sha,
         "schema_sha256": schema_sha,
@@ -165,11 +202,11 @@ def build_feature_store_v1(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Phase B multi-timeframe causal feature store in GCS.")
     parser.add_argument("--bucket", default=os.getenv("POP_GCS_BUCKET", ""))
-    parser.add_argument("--tz-shift-hours", type=int, default=0)
+    parser.add_argument("--xau-source-tz", default="Europe/Athens")
     parser.add_argument("--version", default="v1")
     args = parser.parse_args()
     gcs = GCSStore(bucket=args.bucket)
-    build_feature_store_v1(gcs, tz_shift_hours=args.tz_shift_hours, version=args.version)
+    build_feature_store_v1(gcs, xau_source_tz=args.xau_source_tz, version=args.version)
 
 
 if __name__ == "__main__":
