@@ -32,6 +32,9 @@ from learning.collective_intel import verify_disjoint_feature_sets
 from learning.game_engine_v2 import HorizonLedgerV2
 from learning.multi_horizon_models import (
     CompactCausalTCNNet,
+    LGBMMultiHead,
+    LinearMultiHead,
+    XGBMultiHead,
     log_return_to_price_scenarios,
     train_and_predict_resmlp,
     train_and_predict_tcn,
@@ -107,6 +110,18 @@ def run_audit3_suite(gcs: GCSStore | None = None) -> dict[str, Any]:
     scen = log_return_to_price_scenarios(3500.0, 0.005, 0.02, np.array([-0.03, -0.01, 0.004, 0.015, 0.032]))
     assert scen["p10_price"] < scen["p25_price"] < scen["p50_price"] < scen["p75_price"] < scen["p90_price"]
     checks["jensen_price_scenarios"] = "PASS"
+
+    # 6.5 Multi-head linear, XGBoost (pseudohuber + quantile), and LightGBM smoke check
+    lin_m = LinearMultiHead().fit(X[:200], y_c[:200], y_e[:200])
+    lin_o = lin_m.predict(X[265:])
+    xgb_m = XGBMultiHead(horizon_scale=0.01, seed=7).fit(X[:200], y_c[:200], y_e[:200], X[205:260], y_c[205:260], y_e[205:260])
+    xgb_o = xgb_m.predict(X[265:])
+    lgb_m = LGBMMultiHead(horizon_scale=0.01, seed=7).fit(X[:200], y_c[:200], y_e[:200])
+    lgb_o = lgb_m.predict(X[265:])
+    for nm, out in (("linear", lin_o), ("xgb", xgb_o), ("lgb", lgb_o)):
+        assert np.all(np.isfinite(out.probs_3)) and np.all(np.isfinite(out.pred_ret_excess))
+        assert np.all(np.isfinite(out.quantiles_excess)) and np.all(np.diff(out.quantiles_excess, axis=1) >= -1e-12), nm
+    checks["tabular_multihead_smoke"] = "PASS"
 
     # 7. GCS round-trip + SHA-256 verification
     if gcs is not None:

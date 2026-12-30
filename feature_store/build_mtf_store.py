@@ -126,6 +126,11 @@ def build_feature_store_v1(
     tz_check = _verify_xau_tz_alignment(gcs, xau_source_tz)
     fred_key = load_fred_key_from_secret_manager()
     daily_df, macro_meta = build_causal_daily_gold_macro_dataset(fred_api_key=fred_key)
+    if int(macro_meta.get("cot_rows", 0)) < 500:
+        raise RuntimeError(
+            f"CFTC COT COMEX Gold 088691 missing or too sparse ({macro_meta.get('cot_rows', 0)} rows); "
+            "refusing to build Phase B feature store without positioning channel."
+        )
     macro_uri, _ = save_macro_dataset_to_gcs(daily_df, macro_meta, gcs, version="v2")
     print(f"[Phase B] Remediated daily macro+gold v2 saved: {macro_uri} ({len(daily_df)} rows)", flush=True)
 

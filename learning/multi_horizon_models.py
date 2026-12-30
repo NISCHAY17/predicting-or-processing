@@ -156,7 +156,12 @@ class LinearMultiHead:
 
 
 class XGBMultiHead:
-    """XGBoost 3-class + target-scaled pseudo-Huber + native multi-quantile benchmark."""
+    """XGBoost 3-class + target-scaled pseudo-Huber + native multi-quantile benchmark.
+
+    Targets for regression and quantile heads are normalized by `horizon_scale` (unit
+    ex-ante volatility units) so float32 gradients, `huber_slope=1.5`, and L1/L2 penalties
+    operate at O(1) scale and `base_score` never underflows/diverges.
+    """
 
     def __init__(self, horizon_scale: float = 0.015, seed: int = 42, reg_lambda: float = 10.0) -> None:
         self.horizon_scale = max(float(horizon_scale), 1e-4)
@@ -178,7 +183,10 @@ class XGBMultiHead:
     ) -> XGBMultiHead:
         import xgboost as xgb
 
-        common: dict[str, Any] = {
+        z_tr = np.clip(np.nan_to_num(y_exc_tr / self.horizon_scale, nan=0.0, posinf=0.0, neginf=0.0), -8.0, 8.0)
+        z_med = float(np.clip(np.median(z_tr), -2.0, 2.0))
+
+        common_clf: dict[str, Any] = {
             "max_depth": 3,
             "min_child_weight": 25,
             "n_estimators": 220,
@@ -191,28 +199,42 @@ class XGBMultiHead:
             "n_jobs": 4,
             "random_state": self.seed,
         }
-        self.clf = xgb.XGBClassifier(objective="multi:softprob", num_class=3, eval_metric="mlogloss", **common)
-        self.reg = xgb.XGBRegressor(objective="reg:pseudohubererror", huber_slope=self.horizon_scale, **common)
-        self.q_reg = xgb.XGBRegressor(objective="reg:quantileerror", quantile_alpha=np.array(QUANTILES), **common)
+        common_reg: dict[str, Any] = {
+            "max_depth": 3,
+            "min_child_weight": 25,
+            "n_estimators": 220,
+            "learning_rate": 0.03,
+            "subsample": 0.8,
+            "colsample_bytree": 0.7,
+            "reg_lambda": self.reg_lambda,
+            "reg_alpha": 0.5,
+            "tree_method": "hist",
+            "n_jobs": 4,
+            "random_state": self.seed,
+        }
+        self.clf = xgb.XGBClassifier(objective="multi:softprob", num_class=3, eval_metric="mlogloss", **common_clf)
+        self.reg = xgb.XGBRegressor(objective="reg:pseudohubererror", huber_slope=1.5, base_score=z_med, **common_reg)
+        self.q_reg = xgb.XGBRegressor(objective="reg:quantileerror", quantile_alpha=np.array(QUANTILES), **common_reg)
 
-        if X_val is not None and y_cls_val is not None and len(y_cls_val) >= 20:
+        if X_val is not None and y_cls_val is not None and y_exc_val is not None and len(y_cls_val) >= 20:
+            z_val = np.clip(np.nan_to_num(y_exc_val / self.horizon_scale, nan=0.0, posinf=0.0, neginf=0.0), -8.0, 8.0)
             self.clf.fit(X_tr, y_cls_tr, eval_set=[(X_val, y_cls_val)], verbose=False)
-            self.reg.fit(X_tr, y_exc_tr, eval_set=[(X_val, y_exc_val)], verbose=False)
-            self.q_reg.fit(X_tr, y_exc_tr)
-            val_resid = y_exc_val - self.reg.predict(X_val)
+            self.reg.fit(X_tr, z_tr, eval_set=[(X_val, z_val)], verbose=False)
+            self.q_reg.fit(X_tr, z_tr)
+            val_resid = y_exc_val - (self.reg.predict(X_val) * self.horizon_scale)
             self.resid_std = max(float(np.std(val_resid, ddof=1)), 1e-4)
         else:
             self.clf.fit(X_tr, y_cls_tr)
-            self.reg.fit(X_tr, y_exc_tr)
-            self.q_reg.fit(X_tr, y_exc_tr)
-            tr_resid = y_exc_tr - self.reg.predict(X_tr)
+            self.reg.fit(X_tr, z_tr)
+            self.q_reg.fit(X_tr, z_tr)
+            tr_resid = y_exc_tr - (self.reg.predict(X_tr) * self.horizon_scale)
             self.resid_std = max(float(np.std(tr_resid, ddof=1)), 1e-4)
         return self
 
     def predict(self, X: np.ndarray) -> MultiHorizonOutput:
         probs = self.clf.predict_proba(X)
-        mu = self.reg.predict(X)
-        q_raw = self.q_reg.predict(X)
+        mu = self.reg.predict(X) * self.horizon_scale
+        q_raw = self.q_reg.predict(X) * self.horizon_scale
         if q_raw.ndim == 1:
             q_raw = mu[:, None] + np.array([-1.28, -0.67, 0.0, 0.67, 1.28])[None, :] * self.resid_std
         return MultiHorizonOutput(
@@ -224,7 +246,7 @@ class XGBMultiHead:
 
 
 class LGBMMultiHead:
-    """LightGBM calibrated 3-class + Huber regressor + residual quantiles."""
+    """LightGBM calibrated 3-class + horizon-normalized Huber regressor + residual quantiles."""
 
     def __init__(self, horizon_scale: float = 0.015, seed: int = 42) -> None:
         self.horizon_scale = max(float(horizon_scale), 1e-4)
@@ -237,6 +259,7 @@ class LGBMMultiHead:
     def fit(self, X_tr: np.ndarray, y_cls_tr: np.ndarray, y_exc_tr: np.ndarray) -> LGBMMultiHead:
         import lightgbm as lgb
 
+        z_tr = np.clip(np.nan_to_num(y_exc_tr / self.horizon_scale, nan=0.0, posinf=0.0, neginf=0.0), -8.0, 8.0)
         common: dict[str, Any] = {
             "num_leaves": 7,
             "max_depth": 3,
@@ -252,17 +275,17 @@ class LGBMMultiHead:
             "verbose": -1,
         }
         self.clf = lgb.LGBMClassifier(objective="multiclass", num_class=3, **common)
-        self.reg = lgb.LGBMRegressor(objective="huber", alpha=self.horizon_scale, **common)
+        self.reg = lgb.LGBMRegressor(objective="huber", alpha=1.5, **common)
         self.clf.fit(X_tr, y_cls_tr)
-        self.reg.fit(X_tr, y_exc_tr)
-        resid = y_exc_tr - self.reg.predict(X_tr)
+        self.reg.fit(X_tr, z_tr)
+        resid = y_exc_tr - (self.reg.predict(X_tr) * self.horizon_scale)
         self.resid_std = max(float(np.std(resid, ddof=1)) if len(resid) > 1 else self.horizon_scale, 1e-4)
         self.q_resid = _empirical_quantiles(resid)
         return self
 
     def predict(self, X: np.ndarray) -> MultiHorizonOutput:
         probs = self.clf.predict_proba(X)
-        mu = self.reg.predict(X)
+        mu = self.reg.predict(X) * self.horizon_scale
         return MultiHorizonOutput(
             probs_3=np.clip(probs, 1e-6, 1.0 - 1e-6),
             pred_ret_excess=mu,

@@ -100,11 +100,15 @@ def _prepare_horizon_frame(df: pd.DataFrame, h: int) -> tuple[pd.DataFrame, list
 
 
 def _impute_fit_transform(X_tr: np.ndarray, X_other: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    med = np.nanmedian(X_tr, axis=0)
-    med = np.where(np.isnan(med), 0.0, med)
+    tr_clean = np.where(np.isfinite(X_tr), X_tr, np.nan)
+    ot_clean = np.where(np.isfinite(X_other), X_other, np.nan)
+    med = np.zeros(tr_clean.shape[1], dtype=float)
+    has_val = ~np.all(np.isnan(tr_clean), axis=0)
+    if np.any(has_val):
+        med[has_val] = np.nanmedian(tr_clean[:, has_val], axis=0)
     return (
-        np.where(np.isnan(X_tr), med, X_tr),
-        np.where(np.isnan(X_other), med, X_other),
+        np.where(np.isnan(tr_clean), med, tr_clean),
+        np.where(np.isnan(ot_clean), med, ot_clean),
     )
 
 

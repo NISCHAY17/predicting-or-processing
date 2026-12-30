@@ -134,14 +134,18 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
     all_rows: list[dict[str, Any]] = []
     offset = 0
     page_size = 2000
+    where_clause = (
+        "cftc_contract_market_code='088691' "
+        f"AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'"
+    )
+    used_fallback = False
+    skipped_null = 0
+    skipped_code = 0
 
     try:
         while True:
             params = {
-                "$where": (
-                    "cftc_contract_market_code='088691' "
-                    f"AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'"
-                ),
+                "$where": where_clause,
                 "$limit": page_size,
                 "$offset": offset,
                 "$order": "report_date_as_yyyy_mm_dd ASC",
@@ -149,9 +153,22 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
             r = requests.get(url, params=params, timeout=45)
             r.raise_for_status()
             batch = r.json()
+            if not batch and offset == 0 and not used_fallback:
+                used_fallback = True
+                where_clause = (
+                    "upper(market_and_exchange_names) LIKE '%GOLD - COMMODITY%' "
+                    f"AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'"
+                )
+                print("[CFTC COT] Exact code query returned 0 rows; trying COMEX market-name fallback.", flush=True)
+                continue
             if not batch:
                 break
             for item in batch:
+                code = str(item.get("cftc_contract_market_code", "")).strip()
+                mkt = str(item.get("market_and_exchange_names", "")).upper()
+                if code != "088691" and "GOLD - COMMODITY EXCHANGE" not in mkt:
+                    skipped_code += 1
+                    continue
                 rd = item.get("report_date_as_yyyy_mm_dd")
                 oi_raw = item.get("open_interest_all")
                 mm_l_raw = item.get("m_money_positions_long_all")
@@ -159,6 +176,7 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
                 pm_l_raw = item.get("prod_merc_positions_long_all")
                 pm_s_raw = item.get("prod_merc_positions_short_all")
                 if not rd or None in (oi_raw, mm_l_raw, mm_s_raw, pm_l_raw, pm_s_raw):
+                    skipped_null += 1
                     continue
                 oi = float(oi_raw)
                 if oi <= 0:
@@ -180,6 +198,10 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
             time.sleep(0.25)
 
         if not all_rows:
+            print(
+                f"[CFTC COT] WARN 0 rows kept (fallback={used_fallback}, skipped_code={skipped_code}, skipped_null={skipped_null})",
+                flush=True,
+            )
             return pd.DataFrame(columns=["avail_date"])
         df = (
             pd.DataFrame(all_rows)
@@ -187,7 +209,10 @@ def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
             .drop_duplicates("cot_obs_date", keep="last")
             .reset_index(drop=True)
         )
-        print(f"[CFTC COT] COMEX Gold 088691: {len(df)} weekly releases", flush=True)
+        print(
+            f"[CFTC COT] COMEX Gold 088691: {len(df)} weekly releases (fallback={used_fallback}, skipped_code={skipped_code}, skipped_null={skipped_null})",
+            flush=True,
+        )
         return df
     except Exception as exc:
         print(f"[CFTC COT] failed: {exc}", flush=True)
