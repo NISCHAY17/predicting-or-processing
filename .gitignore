@@ -1,0 +1,21 @@
+# Environments & secrets
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data & large binaries (never commit raw/large market data or secrets)
+data/raw/
+data/processed/
+*.parquet
+*.dbn
+*.dbn.zst
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.pytest_cache/
+.ruff_cache/
