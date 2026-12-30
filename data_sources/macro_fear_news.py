@@ -1,60 +1,69 @@
-"""2001-2026 cloud-only Gold, Cross-Asset, Macro, Fear, COT, and News ingestion.
+"""2001-2026 point-in-time Gold, Cross-Asset, Macro, Fear, COT, and News ingestion.
 
-Uses:
-- FRED API (key from GCP Secret Manager: FRED_API_KEY) for real yields, inflation,
-  USD, Fed Funds, credit spreads, VIX, and GVZ (Gold Fear Index).
-- CFTC Commitments of Traders (COT) Socrata API (zero key) with Friday release-lag
-  to prevent Tuesday->Thursday look-ahead leakage.
-- GDELT DOC 2.0 API (zero key) for global geopolitical/gold news tone & sentiment.
-- Yahoo Finance daily OHLCV (zero key) for GC=F, SI=F, DX-Y.NYB, ^TNX, ^VIX, ^GVZ,
-  GLD, TIP, and CL=F back to 2001.
-
-All outputs are persisted directly to GCS (`gs://BUCKET/datasets/macro/...`).
+Remediations applied from independent Agents 01, 04, and 05 audits:
+- Cross-assets (`SI=F`, `CL=F`, `^TNX`, `GLD`, `TIP`, `^VIX`, `^GVZ`, `DX-Y.NYB`)
+  are shifted +1 trading day relative to `GC=F` 13:30 ET settlement (zero same-day look-ahead).
+- `auto_adjust=True` for dividend-paying ETFs (`GLD`, `TIP`).
+- Negative crude guard (`CL=F <= 0` in Apr 2020) avoids NaN/Inf log errors.
+- Series-specific conservative FRED publication lags (DTWEXBGS weekly +7d, H.15 +2 bdays,
+  FEDFUNDS next-month +3 bdays, VIX/GVZ +1 bday). Documented FRED ToS restriction applies
+  for commercial ML deployment — plan public-domain primary publisher migration.
+- CFTC COT strictly filtered to `cftc_contract_market_code='088691'` (COMEX 100-oz Gold),
+  paginated via `$offset`, and lagged +7 calendar days for holiday-week safety.
+- Tail `NaN` targets preserved as `NaN` (never cast to `0.0`).
+- Per-series availability & staleness masks (`is_avail_*`, `age_days_*`).
+- GDELT DOC 2.0 fixed (`OR` logic, `3m` window for tonechart, >=5s pacing) for recent monitoring.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import io
 import json
-from datetime import UTC, datetime
+import time
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import requests
 
-FRED_SERIES: dict[str, str] = {
-    "GVZCLS": "fred_gvz",           # CBOE Gold ETF Volatility Index (Gold Fear)
-    "VIXCLS": "fred_vix",           # CBOE Equity VIX (Broad Fear)
-    "DFII10": "fred_real_yield_10y",  # 10Y TIPS Real Yield
-    "T10YIE": "fred_breakeven_10y",   # 10Y Breakeven Inflation
-    "DGS10": "fred_nom_yield_10y",    # 10Y Nominal Treasury Yield
-    "T10Y2Y": "fred_curve_10y2y",     # 10Y-2Y Yield Curve
-    "DTWEXBGS": "fred_usd_broad",     # Broad Trade-Weighted USD
-    "FEDFUNDS": "fred_fedfunds",      # Effective Fed Funds Rate
-    "BAMLH0A0HYM2": "fred_hy_oas",    # US High-Yield Credit Spread (Stress/Fear)
+
+# (series_id, col_name, lag_kind, lag_amount)
+FRED_SERIES_SPEC: list[tuple[str, str, str, int]] = [
+    ("GVZCLS", "fred_gvz", "bday", 1),                # T+1 morning
+    ("VIXCLS", "fred_vix", "bday", 1),                # T+1 morning
+    ("DFII10", "fred_real_yield_10y", "bday", 2),     # H.15 publishes T+1 ~16:15 ET -> safe at T+2 13:30 ET
+    ("T10YIE", "fred_breakeven_10y", "bday", 2),      # H.15
+    ("DGS10", "fred_nom_yield_10y", "bday", 2),       # H.15
+    ("T10Y2Y", "fred_curve_10y2y", "bday", 2),        # H.15
+    ("BAMLH0A0HYM2", "fred_hy_oas", "bday", 2),       # T+1 afternoon -> safe at T+2
+    ("DTWEXBGS", "fred_usd_broad", "cal_day", 7),     # H.10 weekly Mon release -> conservative +7d
+    ("FEDFUNDS", "fred_fedfunds", "next_month_bday", 3),  # Monthly avg -> available 3rd bday of next month
+]
+
+YF_TICKERS: dict[str, tuple[str, bool]] = {
+    "GC=F": ("gold", False),
+    "SI=F": ("silver", False),
+    "DX-Y.NYB": ("dxy", False),
+    "^TNX": ("us10y", False),
+    "^VIX": ("vix", False),
+    "^GVZ": ("gvz", False),
+    "GLD": ("gld", True),
+    "TIP": ("tip", True),
+    "CL=F": ("crude", False),
 }
 
-YF_TICKERS: dict[str, str] = {
-    "GC=F": "gold",
-    "SI=F": "silver",
-    "DX-Y.NYB": "dxy",
-    "^TNX": "us10y",
-    "^VIX": "vix",
-    "^GVZ": "gvz",
-    "GLD": "gld",
-    "TIP": "tip",
-    "CL=F": "crude",
-}
 
-
-def load_fred_key_from_secret_manager(project_number: str = "533387433100") -> str | None:
+def load_fred_key_from_secret_manager(project_id: str | None = None) -> str | None:
     """Fetch FRED_API_KEY from GCP Secret Manager without printing it."""
+    import os
+
+    proj = project_id or os.getenv("POP_GCP_PROJECT", "533387433100")
     try:
         from google.cloud import secretmanager
 
         client = secretmanager.SecretManagerServiceClient()
-        name = f"projects/{project_number}/secrets/FRED_API_KEY/versions/latest"
+        name = f"projects/{proj}/secrets/FRED_API_KEY/versions/latest"
         return (
             client.access_secret_version(request={"name": name})
             .payload.data.decode("utf-8")
@@ -65,14 +74,25 @@ def load_fred_key_from_secret_manager(project_number: str = "533387433100") -> s
         return None
 
 
-def fetch_fred_series(
+def _apply_availability_date(dates: pd.Series, lag_kind: str, lag_amount: int) -> pd.Series:
+    """Convert observation date into conservative earliest trading-date availability."""
+    if lag_kind == "bday":
+        return dates + pd.tseries.offsets.BDay(lag_amount)
+    if lag_kind == "cal_day":
+        return dates + pd.to_timedelta(lag_amount, unit="D")
+    if lag_kind == "next_month_bday":
+        return (dates + pd.offsets.MonthBegin(1)) + pd.tseries.offsets.BDay(lag_amount)
+    raise ValueError(f"Unknown lag_kind: {lag_kind}")
+
+
+def fetch_fred_series_pit(
     api_key: str,
     start_date: str = "2000-01-01",
     end_date: str = "2026-12-30",
-) -> pd.DataFrame:
-    """Download macro & fear series from FRED and shift +1 business day for causal alignment."""
-    frames: list[pd.DataFrame] = []
-    for sid, col_name in FRED_SERIES.items():
+) -> dict[str, pd.DataFrame]:
+    """Fetch FRED series returning per-series DataFrames keyed by conservative `avail_date`."""
+    out: dict[str, pd.DataFrame] = {}
+    for sid, col_name, lag_kind, lag_amt in FRED_SERIES_SPEC:
         url = "https://api.stlouisfed.org/fred/series/observations"
         params = {
             "series_id": sid,
@@ -93,147 +113,148 @@ def fetch_fred_series(
                 rows.append((pd.Timestamp(o["date"]), float(val)))
             if not rows:
                 continue
-            df_s = pd.DataFrame(rows, columns=["date", col_name]).sort_values("date")
-            # Causal lag: daily close/macro release becomes available on the next trading day
-            df_s[col_name] = df_s[col_name].shift(1)
-            frames.append(df_s.dropna())
-            print(f"[FRED] {sid} -> {col_name}: {len(df_s)} rows", flush=True)
+            df_s = pd.DataFrame(rows, columns=["obs_date", col_name]).sort_values("obs_date")
+            df_s["avail_date"] = _apply_availability_date(df_s["obs_date"], lag_kind, lag_amt)
+            df_s = df_s.sort_values("avail_date").drop_duplicates("avail_date", keep="last").reset_index(drop=True)
+            out[col_name] = df_s
+            print(f"[FRED] {sid} -> {col_name} ({lag_kind}+{lag_amt}): {len(df_s)} obs", flush=True)
         except Exception as exc:
             print(f"[FRED] {sid} failed: {exc}", flush=True)
-
-    if not frames:
-        return pd.DataFrame(columns=["date"])
-    merged = frames[0]
-    for f in frames[1:]:
-        merged = merged.merge(f, on="date", how="outer")
-    return merged.sort_values("date").reset_index(drop=True)
+    return out
 
 
 def fetch_cftc_gold_cot(start_date: str = "2000-01-01") -> pd.DataFrame:
-    """Fetch weekly CFTC Disaggregated Gold Futures-Only COT positioning (zero key).
+    """Fetch weekly CFTC Disaggregated COMEX Gold (`088691`) Futures-Only COT with pagination.
 
-    Anti-leakage rule: COT Tuesday snapshot is published Friday 15:30 ET, so we add
-    +4 calendar days to align availability to the following trading session.
+    Anti-leakage rule: normal release is Friday 15:30 ET (+3d), holiday release moves to
+    Monday 15:30 ET (+6d). Using +7 calendar days guarantees safe availability even on US
+    holiday weeks (shutdowns still flagged as potential delays in docs).
     """
     url = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"
-    params = {
-        "$where": f"commodity_name='GOLD' AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'",
-        "$limit": 5000,
-        "$order": "report_date_as_yyyy_mm_dd ASC",
-    }
+    all_rows: list[dict[str, Any]] = []
+    offset = 0
+    page_size = 2000
+
     try:
-        r = requests.get(url, params=params, timeout=45)
-        r.raise_for_status()
-        data = r.json()
-        if not data:
-            # Fallback LIKE filter for legacy naming variations
-            params["$where"] = (
-                f"upper(market_and_exchange_names) LIKE '%GOLD - COMMODITY%' "
-                f"AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'"
-            )
+        while True:
+            params = {
+                "$where": (
+                    "cftc_contract_market_code='088691' "
+                    f"AND report_date_as_yyyy_mm_dd>='{start_date}T00:00:00'"
+                ),
+                "$limit": page_size,
+                "$offset": offset,
+                "$order": "report_date_as_yyyy_mm_dd ASC",
+            }
             r = requests.get(url, params=params, timeout=45)
             r.raise_for_status()
-            data = r.json()
-        rows = []
-        for item in data:
-            rd = item.get("report_date_as_yyyy_mm_dd")
-            oi = float(item.get("open_interest_all", 0) or 0)
-            mm_l = float(item.get("m_money_positions_long_all", 0) or 0)
-            mm_s = float(item.get("m_money_positions_short_all", 0) or 0)
-            pm_l = float(item.get("prod_merc_positions_long_all", 0) or 0)
-            pm_s = float(item.get("prod_merc_positions_short_all", 0) or 0)
-            if rd and oi > 0:
-                avail_dt = pd.Timestamp(rd[:10]) + pd.Timedelta(days=4)
-                rows.append(
+            batch = r.json()
+            if not batch:
+                break
+            for item in batch:
+                rd = item.get("report_date_as_yyyy_mm_dd")
+                oi_raw = item.get("open_interest_all")
+                mm_l_raw = item.get("m_money_positions_long_all")
+                mm_s_raw = item.get("m_money_positions_short_all")
+                pm_l_raw = item.get("prod_merc_positions_long_all")
+                pm_s_raw = item.get("prod_merc_positions_short_all")
+                if not rd or None in (oi_raw, mm_l_raw, mm_s_raw, pm_l_raw, pm_s_raw):
+                    continue
+                oi = float(oi_raw)
+                if oi <= 0:
+                    continue
+                obs_dt = pd.Timestamp(rd[:10])
+                avail_dt = obs_dt + pd.Timedelta(days=7)
+                all_rows.append(
                     {
-                        "date": avail_dt,
-                        "cot_mm_net_pct_oi": (mm_l - mm_s) / oi,
-                        "cot_pm_net_pct_oi": (pm_l - pm_s) / oi,
+                        "cot_obs_date": obs_dt,
+                        "avail_date": avail_dt,
+                        "cot_mm_net_pct_oi": (float(mm_l_raw) - float(mm_s_raw)) / oi,
+                        "cot_pm_net_pct_oi": (float(pm_l_raw) - float(pm_s_raw)) / oi,
                         "cot_open_interest": oi,
                     }
                 )
-        df = pd.DataFrame(rows).sort_values("date").drop_duplicates("date", keep="last")
-        print(f"[CFTC COT] Gold disaggregated: {len(df)} weekly releases", flush=True)
-        return df.reset_index(drop=True)
+            if len(batch) < page_size:
+                break
+            offset += page_size
+            time.sleep(0.25)
+
+        if not all_rows:
+            return pd.DataFrame(columns=["avail_date"])
+        df = (
+            pd.DataFrame(all_rows)
+            .sort_values("avail_date")
+            .drop_duplicates("cot_obs_date", keep="last")
+            .reset_index(drop=True)
+        )
+        print(f"[CFTC COT] COMEX Gold 088691: {len(df)} weekly releases", flush=True)
+        return df
     except Exception as exc:
         print(f"[CFTC COT] failed: {exc}", flush=True)
-        return pd.DataFrame(columns=["date"])
+        return pd.DataFrame(columns=["avail_date"])
 
 
-def fetch_gdelt_gold_tone(
-    query: str = "gold inflation war fed recession",
-    timespan: str = "1y",
+def fetch_gdelt_recent_gold_tone(
+    query: str = "gold (inflation OR war OR fed OR recession)",
+    timespan_tone: str = "3m",
+    timespan_vol: str = "1y",
 ) -> pd.DataFrame:
-    """Fetch recent global news tone/sentiment from GDELT DOC 2.0 (zero key).
+    """Fetch recent global news volume from GDELT DOC 2.0 (live monitoring only).
 
-    Note: GDELT DOC 2.0 API returns rolling history (typically recent months to 1 year)
-    for tonechart queries; earlier years are flagged missing rather than fabricated.
+    Uses explicit OR logic, <=3m cap for tonechart, and >=5s rate-limit pacing.
     """
     url = "https://api.gdeltproject.org/api/v2/doc/doc"
-    params = {
-        "query": query,
-        "mode": "tonechart",
-        "timespan": timespan,
-        "format": "json",
-    }
     try:
-        r = requests.get(url, params=params, timeout=30)
-        r.raise_for_status()
-        payload = r.json()
-        bins = payload.get("tonechart", [])
-        rows = [
-            {
-                "tone_bin": float(b.get("bin", 0)),
-                "article_count": int(b.get("count", 0)),
-            }
-            for b in bins
-        ]
-        # Fetch daily volume timeline as well for date-indexed news intensity
-        params_vol = {
-            "query": query,
-            "mode": "timelinevolraw",
-            "timespan": timespan,
-            "format": "json",
-        }
-        rv = requests.get(url, params=params_vol, timeout=30)
-        rv.raise_for_status()
-        tl = rv.json().get("timeline", [])
+        r_vol = requests.get(
+            url,
+            params={"query": query, "mode": "timelinevolraw", "timespan": timespan_vol, "format": "json"},
+            timeout=30,
+        )
+        r_vol.raise_for_status()
+        tl = r_vol.json().get("timeline", []) if r_vol.text.strip().startswith("{") else []
         v_rows = []
         if tl and "data" in tl[0]:
             for pt in tl[0]["data"]:
                 dt_raw = pt.get("date", "")
                 if len(dt_raw) >= 8:
                     d = pd.Timestamp(f"{dt_raw[:4]}-{dt_raw[4:6]}-{dt_raw[6:8]}")
-                    v_rows.append({"date": d, "gdelt_news_vol": float(pt.get("value", 0.0))})
+                    v_rows.append({"obs_date": d, "gdelt_news_vol": float(pt.get("value", 0.0))})
+        time.sleep(5.5)  # Respect GDELT 1 req / 5s limit
+        r_tone = requests.get(
+            url,
+            params={"query": query, "mode": "tonechart", "timespan": timespan_tone, "format": "json"},
+            timeout=30,
+        )
+        n_bins = len(r_tone.json().get("tonechart", [])) if (r_tone.ok and r_tone.text.strip().startswith("{")) else 0
         df = pd.DataFrame(v_rows)
         if not df.empty:
-            df = df.groupby("date", as_index=False)["gdelt_news_vol"].mean()
-            # Lag by +1 day for strict causality
-            df["gdelt_news_vol"] = df["gdelt_news_vol"].shift(1)
-            df = df.dropna()
-        print(f"[GDELT] tone_bins={len(rows)}, daily_vol_rows={len(df)}", flush=True)
-        return df
+            df = df.groupby("obs_date", as_index=False)["gdelt_news_vol"].mean()
+            df["avail_date"] = df["obs_date"] + pd.Timedelta(days=1)
+        print(f"[GDELT] tone_bins={n_bins}, daily_vol_rows={len(df)}", flush=True)
+        return df.sort_values("avail_date").reset_index(drop=True) if not df.empty else pd.DataFrame(columns=["avail_date"])
     except Exception as exc:
-        print(f"[GDELT] unavailable ({exc}); proceeding without fabricated news.", flush=True)
-        return pd.DataFrame(columns=["date"])
+        print(f"[GDELT] unavailable ({exc}); leaving null (never fabricated).", flush=True)
+        return pd.DataFrame(columns=["avail_date"])
 
 
 def fetch_yfinance_cross_assets(
     start_date: str = "2000-08-01",
     end_date: str = "2026-12-30",
-) -> pd.DataFrame:
-    """Download 2001-2026 daily Gold & cross-asset OHLCV via yfinance (zero key)."""
+) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Fetch Gold baseline OHLCV + cross-assets (each cross-asset lagged +1 trading day)."""
     import yfinance as yf
 
-    merged: pd.DataFrame | None = None
-    for ticker, alias in YF_TICKERS.items():
+    gold_df: pd.DataFrame | None = None
+    cross_dfs: dict[str, pd.DataFrame] = {}
+
+    for ticker, (alias, auto_adj) in YF_TICKERS.items():
         try:
             hist = yf.download(
                 ticker,
                 start=start_date,
                 end=end_date,
                 interval="1d",
-                auto_adjust=False,
+                auto_adjust=auto_adj,
                 progress=False,
             )
             if hist is None or hist.empty:
@@ -242,23 +263,75 @@ def fetch_yfinance_cross_assets(
                 hist.columns = hist.columns.get_level_values(0)
             hist = hist.reset_index()
             dt_col = "Date" if "Date" in hist.columns else hist.columns[0]
-            sub = pd.DataFrame({"date": pd.to_datetime(hist[dt_col]).dt.tz_localize(None)})
+            ts = pd.to_datetime(hist[dt_col])
+            if ts.dt.tz is not None:
+                ts = ts.dt.tz_convert("UTC").dt.tz_localize(None)
+            obs_date = ts.dt.normalize()
+
             if alias == "gold":
-                sub["open"] = hist["Open"].astype(float).values
-                sub["high"] = hist["High"].astype(float).values
-                sub["low"] = hist["Low"].astype(float).values
-                sub["close"] = hist["Close"].astype(float).values
-                sub["volume"] = hist["Volume"].fillna(0.0).astype(float).values
+                gold_df = pd.DataFrame(
+                    {
+                        "date": obs_date,
+                        "open": hist["Open"].astype(float).values,
+                        "high": hist["High"].astype(float).values,
+                        "low": hist["Low"].astype(float).values,
+                        "close": hist["Close"].astype(float).values,
+                        "volume": hist["Volume"].fillna(0.0).astype(float).values,
+                    }
+                ).dropna(subset=["close"]).sort_values("date").drop_duplicates("date", keep="last")
             else:
-                sub[f"{alias}_close"] = hist["Close"].astype(float).values
-            print(f"[yfinance] {ticker} -> {alias}: {len(sub)} daily bars", flush=True)
-            merged = sub if merged is None else merged.merge(sub, on="date", how="outer")
+                cdf = pd.DataFrame(
+                    {
+                        "obs_date": obs_date,
+                        f"{alias}_close": hist["Close"].astype(float).values,
+                    }
+                ).dropna().sort_values("obs_date")
+                # Lag +1 business day so post-13:30-ET closes never leak into day-t GC=F settlement
+                cdf["avail_date"] = cdf["obs_date"] + pd.tseries.offsets.BDay(1)
+                cdf = cdf.drop_duplicates("avail_date", keep="last").reset_index(drop=True)
+                cross_dfs[alias] = cdf
+            print(f"[yfinance] {ticker} -> {alias} (auto_adjust={auto_adj}): {len(hist)} rows", flush=True)
         except Exception as exc:
             print(f"[yfinance] {ticker} failed: {exc}", flush=True)
 
-    if merged is None:
+    if gold_df is None or gold_df.empty:
         raise RuntimeError("Failed to fetch gold baseline history from yfinance.")
-    return merged.sort_values("date").reset_index(drop=True)
+    return gold_df.reset_index(drop=True), cross_dfs
+
+
+def _asof_join_with_masks(
+    base: pd.DataFrame,
+    right: pd.DataFrame,
+    value_cols: list[str],
+    prefix: str,
+    max_age_days: int,
+) -> pd.DataFrame:
+    """Strictly causal backward asof join emitting availability & staleness masks."""
+    if right.empty or "avail_date" not in right.columns:
+        for c in value_cols:
+            base[c] = np.nan
+        base[f"is_avail_{prefix}"] = 0
+        base[f"age_days_{prefix}"] = np.nan
+        return base
+
+    r_sub = right[["avail_date"] + value_cols].rename(columns={"avail_date": f"_avail_{prefix}"}).sort_values(f"_avail_{prefix}")
+    merged = pd.merge_asof(
+        base.sort_values("date"),
+        r_sub,
+        left_on="date",
+        right_on=f"_avail_{prefix}",
+        direction="backward",
+        tolerance=pd.Timedelta(days=max_age_days),
+    )
+    age = (merged["date"] - merged[f"_avail_{prefix}"]).dt.total_seconds() / 86400.0
+    merged[f"age_days_{prefix}"] = age
+    merged[f"is_avail_{prefix}"] = merged[f"_avail_{prefix}"].notna().astype("int8")
+    return merged.drop(columns=[f"_avail_{prefix}"])
+
+
+def _safe_log_ratio(num: pd.Series, den: pd.Series) -> pd.Series:
+    valid = (num > 0) & (den > 0) & np.isfinite(num) & np.isfinite(den)
+    return pd.Series(np.where(valid, np.log(num.where(valid) / den.where(valid)), np.nan), index=num.index)
 
 
 def build_causal_daily_gold_macro_dataset(
@@ -266,52 +339,50 @@ def build_causal_daily_gold_macro_dataset(
     start_date: str = "2000-08-01",
     end_date: str = "2026-12-30",
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build unified 2001-2026 causal daily dataset with technical + macro + fear + COT + news."""
-    px = fetch_yfinance_cross_assets(start_date=start_date, end_date=end_date)
-    px = px.dropna(subset=["close"]).sort_values("date").reset_index(drop=True)
+    """Build leakage-audited 2000-2026 causal daily dataset with availability masks."""
+    px, cross_dfs = fetch_yfinance_cross_assets(start_date=start_date, end_date=end_date)
 
-    # Forward-fill lagged cross-asset closes cleanly (causal only)
-    for col in [c for c in px.columns if c.endswith("_close")]:
-        px[col] = px[col].ffill()
+    # Cross-assets (each already lagged +1 bday relative to GC=F 13:30 ET!)
+    for alias, cdf in cross_dfs.items():
+        px = _asof_join_with_masks(px, cdf, [f"{alias}_close"], prefix=f"ca_{alias}", max_age_days=10)
 
-    # Merge FRED (already shifted +1 day)
+    # FRED series (per-series conservative lags!)
     if fred_api_key:
-        fred_df = fetch_fred_series(fred_api_key, start_date="2000-01-01", end_date=end_date)
-        if not fred_df.empty:
-            px = pd.merge_asof(px, fred_df.sort_values("date"), on="date", direction="backward")
-            for c in fred_df.columns:
-                if c != "date":
-                    px[c] = px[c].ffill()
+        fred_map = fetch_fred_series_pit(fred_api_key, start_date="2000-01-01", end_date=end_date)
+        for col_name, fdf in fred_map.items():
+            max_age = 45 if col_name == "fred_fedfunds" else 14
+            px = _asof_join_with_masks(px, fdf, [col_name], prefix=col_name, max_age_days=max_age)
 
-    # Merge CFTC COT (already shifted +4 days for Friday release lag)
+    # CFTC COT (088691, paginated, +7d conservative lag!)
     cot_df = fetch_cftc_gold_cot(start_date="2000-01-01")
     if not cot_df.empty:
-        px = pd.merge_asof(px, cot_df.sort_values("date"), on="date", direction="backward")
-        for c in cot_df.columns:
-            if c != "date":
-                px[c] = px[c].ffill()
+        px = _asof_join_with_masks(
+            px,
+            cot_df,
+            ["cot_mm_net_pct_oi", "cot_pm_net_pct_oi", "cot_open_interest"],
+            prefix="cot",
+            max_age_days=21,
+        )
 
-    # Merge GDELT recent news intensity (lagged +1 day)
-    gdelt_df = fetch_gdelt_gold_tone()
+    # GDELT (recent monitoring only)
+    gdelt_df = fetch_gdelt_recent_gold_tone()
     if not gdelt_df.empty:
-        px = pd.merge_asof(px, gdelt_df.sort_values("date"), on="date", direction="backward")
+        px = _asof_join_with_masks(px, gdelt_df, ["gdelt_news_vol"], prefix="gdelt", max_age_days=7)
 
-    # Strictly causal multi-scale technical indicators (1d, 5d, 20d, 60d)
+    # Strictly causal technical features on GC=F daily
     close = px["close"].astype(float)
-    ret_1d = np.log(close / close.shift(1))
+    ret_1d = _safe_log_ratio(close, close.shift(1))
     px["ret_1d"] = ret_1d
     px["ret_5d"] = ret_1d.rolling(5).sum()
     px["ret_20d"] = ret_1d.rolling(20).sum()
     px["ret_60d"] = ret_1d.rolling(60).sum()
 
-    # RSI-14 (Wilder EMA)
     gain = ret_1d.clip(lower=0.0)
     loss = (-ret_1d).clip(lower=0.0)
     avg_g = gain.ewm(alpha=1.0 / 14.0, adjust=False).mean()
     avg_l = loss.ewm(alpha=1.0 / 14.0, adjust=False).mean().clip(lower=1e-12)
     px["rsi_14"] = 100.0 - (100.0 / (1.0 + avg_g / avg_l))
 
-    # ATR-14 (% of close)
     prev_c = close.shift(1)
     tr = pd.concat(
         [px["high"] - px["low"], (px["high"] - prev_c).abs(), (px["low"] - prev_c).abs()],
@@ -319,57 +390,66 @@ def build_causal_daily_gold_macro_dataset(
     ).max(axis=1)
     px["atr_14_bps"] = (tr.ewm(alpha=1.0 / 14.0, adjust=False).mean() / close) * 1e4
 
-    # Rolling 20-day VWAP-proxy distance (price vs volume-weighted typical price)
     tp = (px["high"] + px["low"] + px["close"]) / 3.0
     vol = px["volume"].clip(lower=1.0)
     vwap_20 = (tp * vol).rolling(20).sum() / vol.rolling(20).sum()
     px["dist_vwap20_bps"] = ((close - vwap_20) / vwap_20) * 1e4
 
-    # Realized volatility & volume z-score
     px["rvol_10d_bps"] = ret_1d.rolling(10).std() * 1e4
     px["rvol_30d_bps"] = ret_1d.rolling(30).std() * 1e4
     px["vol_ratio_10_30"] = px["rvol_10d_bps"] / px["rvol_30d_bps"].clip(lower=1e-6)
     px["vol_z_20"] = (px["volume"] - px["volume"].rolling(20).mean()) / px["volume"].rolling(20).std().clip(lower=1.0)
 
-    # Cross-asset & macro fear features (all strictly causal)
+    # Lagged cross-asset & macro derived features (safe log ratios!)
     if "silver_close" in px.columns:
-        px["gold_silver_ratio"] = close / px["silver_close"].clip(lower=1e-3)
-        px["silver_ret_5d"] = np.log(px["silver_close"] / px["silver_close"].shift(5))
+        px["gold_silver_ratio"] = close / px["silver_close"].where(px["silver_close"] > 0)
+        gsr = px["gold_silver_ratio"]
+        px["gsr_z_60"] = (gsr - gsr.rolling(60).mean()) / gsr.rolling(60).std().clip(lower=1e-4)
+        px["silver_ret_5d"] = _safe_log_ratio(px["silver_close"], px["silver_close"].shift(5))
     if "dxy_close" in px.columns:
-        px["dxy_ret_5d"] = np.log(px["dxy_close"] / px["dxy_close"].shift(5))
-        px["dxy_ret_20d"] = np.log(px["dxy_close"] / px["dxy_close"].shift(20))
+        px["dxy_ret_5d"] = _safe_log_ratio(px["dxy_close"], px["dxy_close"].shift(5))
+        px["dxy_ret_20d"] = _safe_log_ratio(px["dxy_close"], px["dxy_close"].shift(20))
     if "us10y_close" in px.columns:
         px["us10y_chg_5d"] = px["us10y_close"] - px["us10y_close"].shift(5)
     if "vix_close" in px.columns:
         px["vix_z_60"] = (px["vix_close"] - px["vix_close"].rolling(60).mean()) / px["vix_close"].rolling(60).std().clip(lower=1e-3)
     if "gvz_close" in px.columns and "vix_close" in px.columns:
-        px["gvz_vix_ratio"] = px["gvz_close"] / px["vix_close"].clip(lower=1e-3)
+        px["gvz_vix_ratio"] = px["gvz_close"] / px["vix_close"].where(px["vix_close"] > 0)
     if "crude_close" in px.columns:
-        px["crude_ret_20d"] = np.log(px["crude_close"] / px["crude_close"].shift(20))
+        # Safe around April 2020 negative CL=F (-$37.63)
+        px["crude_ret_20d"] = _safe_log_ratio(px["crude_close"], px["crude_close"].shift(20))
     if "fred_real_yield_10y" in px.columns:
         px["real_yield_chg_20d"] = px["fred_real_yield_10y"] - px["fred_real_yield_10y"].shift(20)
     if "fred_breakeven_10y" in px.columns:
         px["breakeven_chg_20d"] = px["fred_breakeven_10y"] - px["fred_breakeven_10y"].shift(20)
+    if "cot_mm_net_pct_oi" in px.columns:
+        cmm = px["cot_mm_net_pct_oi"]
+        px["cot_mm_net_z_252d"] = (cmm - cmm.rolling(252, min_periods=60).mean()) / cmm.rolling(252, min_periods=60).std().clip(lower=1e-4)
+        px["cot_oi_chg_20d"] = _safe_log_ratio(px["cot_open_interest"], px["cot_open_interest"].shift(20))
 
-    # Targets: 1-day and 5-day strictly forward log returns (never in feature list!)
-    px["target_fwd_ret_1d"] = np.log(close.shift(-1) / close)
-    px["target_fwd_up_1d"] = (px["target_fwd_ret_1d"] > 0.0).astype(float)
-    px["target_fwd_ret_5d"] = np.log(close.shift(-5) / close)
-    px["target_fwd_up_5d"] = (px["target_fwd_ret_5d"] > 0.0).astype(float)
+    # Forward targets (preserving NaN at tail — never coerce NaN to 0.0!)
+    for h in (1, 5, 20):
+        fwd = _safe_log_ratio(close.shift(-h), close)
+        px[f"target_fwd_ret_{h}d"] = fwd
+        px[f"target_fwd_up_{h}d"] = pd.Series(
+            np.where(fwd.notna(), (fwd > 0.0).astype(float), np.nan), index=px.index
+        )
     px["year"] = px["date"].dt.year
 
-    # Save provenance summary
     meta = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
+        "version": "v2_pit_remediated",
         "start_date": str(px["date"].min().date()),
         "end_date": str(px["date"].max().date()),
-        "rows": len(px),
+        "rows": int(len(px)),
         "columns": list(px.columns),
         "years": sorted(int(y) for y in px["year"].unique()),
         "fred_enabled": bool(fred_api_key),
         "cot_rows": int(px["cot_mm_net_pct_oi"].notna().sum()) if "cot_mm_net_pct_oi" in px.columns else 0,
         "gvz_rows": int(px["fred_gvz"].notna().sum()) if "fred_gvz" in px.columns else 0,
         "gdelt_rows": int(px["gdelt_news_vol"].notna().sum()) if "gdelt_news_vol" in px.columns else 0,
+        "lag_policy": "cross_assets=+1bday, H.15=+2bday, H.10_weekly=+7d, FEDFUNDS=next_month+3bday, COT_088691=+7d",
+        "fred_tos_note": "Research-only; plan direct public-domain migration (Treasury/Fed/BLS/BEA) for commercial ML.",
     }
     return px, meta
 
@@ -378,12 +458,13 @@ def save_macro_dataset_to_gcs(
     df: pd.DataFrame,
     meta: dict[str, Any],
     gcs_store: Any,
+    version: str = "v2",
 ) -> tuple[str, str]:
-    """Persist the unified 2001-2026 macro/gold Parquet + metadata JSON directly to GCS."""
+    """Persist versioned macro+gold Parquet + metadata manifest directly to GCS."""
     buf = io.BytesIO()
     df.to_parquet(buf, index=False, compression="zstd")
-    pq_uri = f"gs://{gcs_store.bucket}/datasets/macro/gold_macro_2001_2026.parquet"
-    meta_uri = f"gs://{gcs_store.bucket}/datasets/macro/gold_macro_2001_2026_meta.json"
+    pq_uri = gcs_store.dataset_macro_uri(f"gold_macro_2001_2026_{version}.parquet")
+    meta_uri = gcs_store.dataset_macro_uri(f"gold_macro_2001_2026_{version}_meta.json")
     gcs_store.write_bytes(pq_uri, buf.getvalue(), content_type="application/octet-stream")
     gcs_store.write_json(meta_uri, meta)
     return pq_uri, json.dumps(meta)

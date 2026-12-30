@@ -22,6 +22,7 @@ class XGBoostLearner:
         subsample: float = 0.8,
         colsample_bytree: float = 0.8,
         reg_lambda: float = 5.0,
+        huber_slope: float = 0.002,
         random_state: int = 42,
     ) -> None:
         self.name = name
@@ -33,6 +34,7 @@ class XGBoostLearner:
             "subsample": subsample,
             "colsample_bytree": colsample_bytree,
             "reg_lambda": reg_lambda,
+            "huber_slope": huber_slope,
             "random_state": random_state,
         }
         self._clf: Any = None
@@ -59,7 +61,11 @@ class XGBoostLearner:
             "tree_method": "hist",
         }
         clf = xgb.XGBClassifier(objective="binary:logistic", eval_metric="logloss", **common)
-        reg = xgb.XGBRegressor(objective="reg:pseudohubererror", **common)
+        reg = xgb.XGBRegressor(
+            objective="reg:pseudohubererror",
+            huber_slope=self.param_config["huber_slope"],
+            **common,
+        )
         return clf, reg
 
     def fit(

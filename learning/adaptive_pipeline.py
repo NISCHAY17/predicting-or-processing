@@ -68,10 +68,14 @@ BASELINE_FEATURES: list[str] = [
 
 
 def _add_horizon_targets(df: pl.DataFrame, horizon_bars: int) -> pl.DataFrame:
-    """Compute strictly forward roll-free log return target over t+1..t+horizon_bars."""
-    fwd_expr = pl.sum_horizontal(
-        [pl.col("raw_log_return_1m").shift(-k) for k in range(1, horizon_bars + 1)]
-    )
+    """Compute strictly forward roll-free log return target over t+1..t+horizon_bars.
+
+    Null-propagating: if ANY bar in t+1..t+horizon_bars is null (e.g., rollover or tail),
+    the cumulative target is set to null rather than silently summing as 0.0.
+    """
+    shifted = [pl.col("raw_log_return_1m").shift(-k) for k in range(1, horizon_bars + 1)]
+    all_valid = pl.all_horizontal([s.is_not_null() & s.is_finite() for s in shifted])
+    fwd_expr = pl.when(all_valid).then(pl.sum_horizontal(shifted)).otherwise(None)
     ret_col = f"target_fwd_ret_{horizon_bars}m"
     up_col = f"target_fwd_up_{horizon_bars}m"
     return df.with_columns(fwd_expr.alias(ret_col)).with_columns(
@@ -148,9 +152,13 @@ def _run_horizon_cycle(
     val_df = clean.slice(val_start, val_end - val_start)
     test_df = clean.slice(test_start, n - test_start)
 
-    # Hard temporal anti-leakage assertions
-    assert train_df["timestamp"].max() < val_df["timestamp"].min()
-    assert val_df["timestamp"].max() < test_df["timestamp"].min()
+    # Hard temporal anti-leakage guards (never use `assert`, which is stripped by python -O)
+    if train_df.is_empty() or val_df.is_empty() or test_df.is_empty():
+        raise ValueError("One or more chronological splits are empty.")
+    if train_df["timestamp"].max() >= val_df["timestamp"].min():
+        raise ValueError("Temporal leakage detected between train and val.")
+    if val_df["timestamp"].max() >= test_df["timestamp"].min():
+        raise ValueError("Temporal leakage detected between val and test.")
 
     X_tr = train_df.select(BASELINE_FEATURES).to_numpy()
     y_r_tr = train_df[ret_col].to_numpy().astype(float)

@@ -40,6 +40,8 @@ class ExperienceReplayBuffer:
         self._pending: dict[str, PredictionOutcomeRecord] = {}
         # Full immutable matured history (never drops failures!)
         self._matured: list[PredictionOutcomeRecord] = []
+        # Audit counter for outcomes dropped as unavailable/non-finite
+        self.n_dropped_unavailable: int = 0
 
     @property
     def n_pending(self) -> int:
@@ -79,11 +81,13 @@ class ExperienceReplayBuffer:
                 continue
             actual_ret = actual_return_lookup(rec)
             if actual_ret is None or not np.isfinite(actual_ret):
-                # Outcome unavailable (e.g., rollover bar or gap): remove without polluting buffer
+                # Track dropped count explicitly rather than silently discarding
+                self.n_dropped_unavailable += 1
                 to_remove.append(pid)
                 continue
+            # Pass actual `current_ts` so RewardEngine anti-leakage guard is genuinely exercised
             scored = self.reward_engine.score_record(
-                rec, outcome_ts=rec.matured_at_ts, actual_return=float(actual_ret)
+                rec, outcome_ts=current_ts, actual_return=float(actual_ret)
             )
             self._matured.append(scored)
             newly_matured.append(scored)
@@ -166,6 +170,7 @@ class ExperienceReplayBuffer:
         summary = self.reward_engine.summarize_matured(self._matured)
         summary["n_pending"] = self.n_pending
         summary["n_matured_total"] = self.n_matured
+        summary["n_dropped_unavailable"] = self.n_dropped_unavailable
         gcs_store.write_json(summary_uri, summary)
         return uri
 

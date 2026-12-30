@@ -72,7 +72,7 @@ def build_causal_ttm_windows(
         y_win = raw_log_returns[idx + 1 : idx + 1 + horizon_bars]
         if not np.all(np.isfinite(y_win)):
             continue
-        x_clean = np.nan_to_num(x_win, nan=0.0)
+        x_clean = np.nan_to_num(x_win, nan=0.0, posinf=0.0, neginf=0.0)
         xs.append(x_clean[:, None])
         ys.append(y_win[:, None])
         y_cums.append(float(np.sum(y_win)))
@@ -136,10 +136,15 @@ class TTMTrainer:
         torch.manual_seed(self.config.seed)
         self._device = "cuda" if torch.cuda.is_available() else "cpu"
 
+        if self.config.horizon_bars > self.config.prediction_length:
+            raise ValueError(
+                f"horizon_bars={self.config.horizon_bars} exceeds prediction_length={self.config.prediction_length}"
+            )
         self._model = get_model(
             model_path=self.config.model_id,
             context_length=self.config.context_length,
             prediction_length=self.config.prediction_length,
+            revision=self.config.revision,
         )
         if self.config.freeze_backbone and hasattr(self._model, "backbone"):
             for param in self._model.backbone.parameters():
@@ -147,6 +152,8 @@ class TTMTrainer:
 
         self._model.to(self._device)
         trainable = [p for p in self._model.parameters() if p.requires_grad]
+        if not trainable:
+            raise RuntimeError("No trainable parameters remain after freeze_backbone.")
         self._optimizer = torch.optim.AdamW(
             trainable,
             lr=self.config.learning_rate,
@@ -171,7 +178,10 @@ class TTMTrainer:
             self.version = new_version
 
         self._model.train()
-        huber = torch.nn.HuberLoss(delta=2.0e-4)
+        # Scale Huber delta proportionally to horizon volatility (~sqrt(h) * 2 bps)
+        delta_h = 2.0e-4 * float(np.sqrt(max(self.config.horizon_bars, 1)))
+        huber_step = torch.nn.HuberLoss(delta=2.0e-4)
+        huber_cum = torch.nn.HuberLoss(delta=delta_h)
         ds_x = torch.from_numpy(X)
         ds_y = torch.from_numpy(Y)
         n = ds_x.shape[0]
@@ -190,11 +200,14 @@ class TTMTrainer:
                 self._optimizer.zero_grad()
                 out = self._model(past_values=bx)
                 pred_traj = out.prediction_outputs[:, : self.config.horizon_bars, :]
-                loss_step = huber(pred_traj, by)
-                loss_cum = huber(pred_traj.sum(dim=1), by.sum(dim=1))
+                loss_step = huber_step(pred_traj, by)
+                loss_cum = huber_cum(pred_traj.sum(dim=1), by.sum(dim=1))
                 loss = 0.5 * loss_step + 0.5 * loss_cum
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"Non-finite TTM loss encountered at epoch {epoch + 1}.")
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(self._model.parameters(), max_norm=1.0)
+                trainable_params = [p for p in self._model.parameters() if p.requires_grad]
+                torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=1.0)
                 self._optimizer.step()
                 batch_losses.append(float(loss.detach().cpu().item()))
 
