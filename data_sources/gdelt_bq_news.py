@@ -22,35 +22,20 @@ import pandas as pd
 from cloud.gcs_store import GCSStore
 
 GDELT_SQL = """
-WITH base AS (
-  SELECT
-    DATE(_PARTITIONTIME) AS obs_date,
-    SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(0)] AS FLOAT64) AS tone,
-    SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(1)] AS FLOAT64) AS pos_score,
-    SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(2)] AS FLOAT64) AS neg_score,
-    SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(3)] AS FLOAT64) AS polarity,
-    REGEXP_CONTAINS(LOWER(COALESCE(V2Themes, '')), r'gold|precious_metal|bullion|commodity|central_bank|inflation|federal_reserve|interest_rate') AS is_gold_macro,
-    REGEXP_CONTAINS(LOWER(COALESCE(V2Themes, '')), r'war|conflict|sanctions|crisis|recession|geopolit|tariff') AS is_risk_geo
-  FROM `gdelt-bq.gdeltv2.gkg_partitioned`
-  WHERE _PARTITIONTIME >= TIMESTAMP('2015-02-18')
-    AND _PARTITIONTIME < TIMESTAMP('2026-12-30')
-    AND V2Tone IS NOT NULL
-    AND (
-      REGEXP_CONTAINS(LOWER(COALESCE(V2Themes, '')), r'econ_inflation|econ_interest_rates|econ_centralbank|econ_gold|commodities|wb_1104|tax_fncact')
-      OR REGEXP_CONTAINS(LOWER(COALESCE(AllNames, '')), r'federal reserve|bullion|comex|gold price')
-    )
-)
 SELECT
-  obs_date,
-  COUNT(*) AS gkg_article_count,
-  AVG(tone) AS gkg_tone_mean,
-  STDDEV_SAMP(tone) AS gkg_tone_std,
-  AVG(polarity) AS gkg_polarity_mean,
-  AVG(IF(is_gold_macro, tone, NULL)) AS gkg_gold_macro_tone,
-  SUM(IF(is_gold_macro, 1, 0)) AS gkg_gold_macro_cnt,
-  AVG(IF(is_risk_geo, tone, NULL)) AS gkg_risk_geo_tone,
-  SUM(IF(is_risk_geo, 1, 0)) AS gkg_risk_geo_cnt
-FROM base
+  DATE(_PARTITIONTIME) AS obs_date,
+  COUNT(*) AS gdelt_event_count,
+  AVG(AvgTone) AS gdelt_tone_mean,
+  STDDEV_SAMP(AvgTone) AS gdelt_tone_std,
+  AVG(GoldsteinScale) AS gdelt_goldstein_mean,
+  AVG(IF(GoldsteinScale <= -5.0, 1.0, 0.0)) AS gdelt_conflict_share,
+  AVG(IF(EventRootCode IN ('18', '19', '20'), 1.0, 0.0)) AS gdelt_force_share,
+  SUM(IF(NumMentions IS NOT NULL, NumMentions, 0)) AS gdelt_mentions_sum,
+  AVG(IF(NumMentions >= 20, AvgTone, NULL)) AS gdelt_major_tone_mean
+FROM `gdelt-bq.gdeltv2.events_partitioned`
+WHERE _PARTITIONTIME >= TIMESTAMP('2015-02-18')
+  AND _PARTITIONTIME < TIMESTAMP('2026-12-30')
+  AND AvgTone IS NOT NULL
 GROUP BY obs_date
 ORDER BY obs_date
 """
@@ -58,35 +43,40 @@ ORDER BY obs_date
 
 def fetch_gdelt_gkg_daily(project_id: str, gcs: GCSStore, dry_run_only: bool = False, max_gb: float = 400.0) -> dict[str, Any]:
     """Dry-run byte estimate first; execute only if under `max_gb` free-tier cap."""
+    import math
+
     from google.cloud import bigquery
 
     client = bigquery.Client(project=project_id)
     dry_cfg = bigquery.QueryJobConfig(dry_run=True, use_query_cache=False)
     dry_job = client.query(GDELT_SQL, job_config=dry_cfg)
     est_gb = float(dry_job.total_bytes_processed or 0) / (1024 ** 3)
-    print(f"[GDELT-BQ] Dry-run bytes estimate: {est_gb:.2f} GB (cap={max_gb:.1f} GB)", flush=True)
+    print(f"[GDELT-BQ] events_partitioned dry-run bytes estimate: {est_gb:.2f} GB (cap={max_gb:.1f} GB)", flush=True)
     if dry_run_only:
         return {"status": "DRY_RUN", "est_gb": round(est_gb, 2)}
     if est_gb > max_gb:
         raise RuntimeError(f"GDELT-BQ query estimated {est_gb:.2f} GB > cap {max_gb:.1f} GB; aborting to stay in free tier.")
 
-    # Use narrower column projection automatically if needed, otherwise run safely inside cap
     job = client.query(GDELT_SQL)
     df = job.to_dataframe()
     df["obs_date"] = pd.to_datetime(df["obs_date"]).astype("datetime64[ns]")
     df["avail_date"] = (df["obs_date"] + pd.tseries.offsets.BDay(1)).astype("datetime64[ns]")
-    df["gkg_log_cnt"] = df["gkg_article_count"].clip(lower=0).astype(float).map(lambda x: float(__import__("math").log1p(x)))
-    df["gkg_tone_z60"] = (
-        (df["gkg_tone_mean"] - df["gkg_tone_mean"].rolling(60, min_periods=20).mean())
-        / df["gkg_tone_mean"].rolling(60, min_periods=20).std().clip(lower=1e-4)
+    df["gdelt_log_mentions"] = df["gdelt_mentions_sum"].clip(lower=0).astype(float).map(lambda x: math.log1p(x))
+    df["gdelt_tone_z60"] = (
+        (df["gdelt_tone_mean"] - df["gdelt_tone_mean"].rolling(60, min_periods=20).mean())
+        / df["gdelt_tone_mean"].rolling(60, min_periods=20).std().clip(lower=1e-4)
     ).clip(-5.0, 5.0)
-    df["gkg_risk_share"] = df["gkg_risk_geo_cnt"] / df["gkg_article_count"].clip(lower=1)
+    df["gdelt_conflict_z60"] = (
+        (df["gdelt_conflict_share"] - df["gdelt_conflict_share"].rolling(60, min_periods=20).mean())
+        / df["gdelt_conflict_share"].rolling(60, min_periods=20).std().clip(lower=1e-4)
+    ).clip(-5.0, 5.0)
 
-    uri = gcs.dataset_macro_uri("gdelt_gkg_daily_2015_2026.parquet")
+    uri = gcs.dataset_macro_uri("gdelt_events_daily_2015_2026.parquet")
     gcs.write_parquet_pandas(df, uri)
     sha = gcs.sha256_of_uri(uri)
     meta = {
         "status": "GDELT_BQ_COMPLETED",
+        "source_table": "gdelt-bq.gdeltv2.events_partitioned",
         "built_at_utc": datetime.now(UTC).isoformat(),
         "uri": uri,
         "sha256": sha,
@@ -97,7 +87,7 @@ def fetch_gdelt_gkg_daily(project_id: str, gcs: GCSStore, dry_run_only: bool = F
         "end_date": str(df["obs_date"].max().date()) if not df.empty else None,
         "lag_policy": "UTC day D -> avail_date = D + 1 BDay (strictly post-close causal)",
     }
-    gcs.write_json(gcs.dataset_macro_uri("gdelt_gkg_daily_2015_2026_meta.json"), meta)
+    gcs.write_json(gcs.dataset_macro_uri("gdelt_events_daily_2015_2026_meta.json"), meta)
     print(json.dumps(meta, indent=2), flush=True)
     return meta
 
