@@ -4,8 +4,10 @@ Foundational quantitative AI research infrastructure for **PREDICTING or Process
 
 ## Research Preview (GitHub-Hosted Artifacts)
 
+- **Living Research Progress Log (Paper Notes):** [PROGRESS.md](PROGRESS.md)
 - **Initial Research Report:** [reports/gc_initial_research_report.md](reports/gc_initial_research_report.md)
 - **Adaptive Learning Report (Cloud-Only):** [reports/adaptive_learning_report.md](reports/adaptive_learning_report.md)
+- **2001–2026 Aging & Game-Engine Report:** [reports/aging_2001_2026_report.md](reports/aging_2001_2026_report.md)
 - **Machine-Readable Summary:** [reports/gc_foundation_summary.json](reports/gc_foundation_summary.json)
 - **Experiment Ledger:** [experiments/registry.jsonl](experiments/registry.jsonl) and [experiments/runs/](experiments/runs/)
 - **Dataset Manifest (GCS Migration):** [datasets/manifests/gc_20261113_20261228_manifest.json](datasets/manifests/gc_20261113_20261228_manifest.json)
