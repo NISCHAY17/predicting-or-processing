@@ -97,18 +97,21 @@ class Chronos3TinyBenchmark:
         cum_idx = np.cumsum(np.nan_to_num(rets, nan=0.0))
         cum_idx = cum_idx - cum_idx[-1]
 
-        # Use a uniform 1-minute sequential grid because Chronos models operate on
-        # sequential numeric bars and `predict_df` rejects irregular Globex gaps
-        # (maintenance breaks, weekends, holidays).
+        # Use a uniform timezone-naive datetime64[ns] 1-minute grid because:
+        # 1. Chronos models operate on sequential numeric bars and reject irregular Globex gaps.
+        # 2. chronos/df_utils.py calls `.to_numpy().view("int64")`, which fails with TypeError
+        #    on tz-aware pandas Series in pandas 2.3+.
         end_ts = pd.Timestamp(ts[-1])
         if end_ts.tzinfo is not None:
             end_ts = end_ts.tz_convert("UTC").tz_localize(None)
-        reg_ts = pd.date_range(end=end_ts, periods=ctx_len, freq="1min", tz="UTC")
+        reg_ts = pd.date_range(end=end_ts, periods=ctx_len, freq="1min").to_numpy(
+            dtype="datetime64[ns]"
+        )
         context_df = pd.DataFrame(
             {
                 "id": ["gc_1m"] * ctx_len,
                 "timestamp": reg_ts,
-                "target": cum_idx,
+                "target": np.asarray(cum_idx, dtype=np.float64),
             }
         )
 
@@ -127,21 +130,34 @@ class Chronos3TinyBenchmark:
         else:
             df_kwargs["context_df"] = context_df
 
-        # Drop any optional keyword not accepted by this Chronos 3.0 build
         df_kwargs = {k: v for k, v in df_kwargs.items() if k in sig_params}
         pred_df = self._pipeline.predict_df(**df_kwargs)
 
-        # Final horizon step gives cumulative return from t to t + horizon_bars
+        if "timestamp" in pred_df.columns:
+            pred_df = pred_df.sort_values("timestamp")
         last_row = pred_df.iloc[-1]
+
+        # Build tolerant column resolver (handles "0.1", "0.10", 0.1, or "q0.1")
+        col_map: dict[float, str] = {}
+        for col in pred_df.columns:
+            s = str(col).lstrip("q")
+            try:
+                col_map[round(float(s), 6)] = col
+            except ValueError:
+                continue
+
         q_vals: list[float] = []
         q_out: dict[str, float] = {}
         for q in self.quantile_levels:
+            qk = round(float(q), 6)
             if str(q) in pred_df.columns:
                 val = float(last_row[str(q)])
             elif q in pred_df.columns:
                 val = float(last_row[q])
             elif f"q{q}" in pred_df.columns:
                 val = float(last_row[f"q{q}"])
+            elif qk in col_map:
+                val = float(last_row[col_map[qk]])
             else:
                 raise KeyError(
                     f"Expected quantile column '{q}' in Chronos-3 output columns: "

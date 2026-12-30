@@ -427,7 +427,9 @@ def _run_horizon_cycle(
             f"[{horizon}] Running Chronos-3 Tiny on {len(eval_positions)} non-overlapping holdout points...",
             flush=True,
         )
-        for pos in eval_positions:
+        for k_pos, pos in enumerate(eval_positions):
+            if k_pos > 0 and k_pos % 50 == 0:
+                print(f"[{horizon}] Chronos-3 progress: {k_pos}/{len(eval_positions)}", flush=True)
             r_idx = int(idx_te[pos])
             if r_idx < 64:
                 continue
