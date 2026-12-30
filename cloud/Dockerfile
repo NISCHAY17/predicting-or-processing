@@ -27,6 +27,6 @@ RUN pip install --no-cache-dir \
     "xgboost>=2.1.0" \
     "torch>=2.4.0" \
     "chronos-forecasting>=3.0" \
-    "tsfm_public @ git+https://github.com/ibm-granite/granite-tsfm.git"
+    "granite-tsfm @ git+https://github.com/ibm-granite/granite-tsfm.git"
 
 ENTRYPOINT ["python", "-m", "learning.adaptive_pipeline"]

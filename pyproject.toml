@@ -30,7 +30,7 @@ cloud = [
 tsfm = [
     "torch>=2.4.0",
     "chronos-forecasting>=3.0",
-    "tsfm_public @ git+https://github.com/ibm-granite/granite-tsfm.git",
+    "granite-tsfm @ git+https://github.com/ibm-granite/granite-tsfm.git",
 ]
 
 [build-system]
